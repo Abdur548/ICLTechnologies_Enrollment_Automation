@@ -11,7 +11,8 @@ import { can, type Actor } from "@/domain/permissions";
 import { academyOf, loadAcademy } from "./access";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors";
 import { enqueue } from "./outbox";
-import { appUrl, hashToken, newToken } from "./tokens";
+import { randomUUID } from "node:crypto";
+import { formToken, formUrl as formLink, hashToken } from "./tokens";
 
 const FORM_DAYS = 30;
 type Source = "manual" | "import" | "public_link";
@@ -30,13 +31,14 @@ export async function createLead(
   if (input.phone && !phone) throw new ValidationError("invalid_phone");
   if (!email && !phone) throw new ValidationError("contact_required", "Needs an email or a phone number");
 
-  const { token, hash } = newToken();
-  const formUrl = appUrl(`/f/${token}`);
+  const id = randomUUID();
+  const { token, hash } = formToken(id, 1);
+  const formUrl = formLink(token);
   return db.transaction(async (tx) => {
     const [e] = await tx
       .insert(enrollments)
       .values({
-        academyId, state: "lead", source, leadName: name, leadEmail: email, leadPhone: phone,
+        id, academyId, state: "lead", source, leadName: name, leadEmail: email, leadPhone: phone,
         formTokenHash: hash, formTokenExpiresAt: new Date(now.getTime() + FORM_DAYS * 86_400_000),
       })
       .returning({ id: enrollments.id });

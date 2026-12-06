@@ -7,7 +7,7 @@ import { todayIn } from "@/domain/people";
 import { can, type Actor } from "@/domain/permissions";
 import { academyOf, loadAcademy } from "./access";
 import { ForbiddenError, NotFoundError } from "./errors";
-import { appUrl, newToken } from "./tokens";
+import { formToken, formUrl } from "./tokens";
 
 const ATTENTION_DAYS = 7;
 const FORM_DAYS = 30;
@@ -79,12 +79,16 @@ export async function listStudents(db: Db, actor: Actor, filter: { courseId?: st
 export async function newFormLink(db: Db, actor: Actor, enrollmentId: string, now: Date = new Date()): Promise<string> {
   const academyId = academyOf(actor);
   if (!can(actor, "lead.create", { academyId })) throw new ForbiddenError();
-  const { token, hash } = newToken();
-  const [updated] = await db
+  const [current] = await db
+    .select({ version: enrollments.formTokenVersion })
+    .from(enrollments)
+    .where(and(eq(enrollments.id, enrollmentId), eq(enrollments.academyId, academyId)));
+  if (!current) throw new NotFoundError();
+  const version = current.version + 1;
+  const { token, hash } = formToken(enrollmentId, version);
+  await db
     .update(enrollments)
-    .set({ formTokenHash: hash, formTokenExpiresAt: new Date(now.getTime() + FORM_DAYS * 86_400_000) })
-    .where(and(eq(enrollments.id, enrollmentId), eq(enrollments.academyId, academyId)))
-    .returning({ id: enrollments.id });
-  if (!updated) throw new NotFoundError();
-  return appUrl(`/f/${token}`);
+    .set({ formTokenHash: hash, formTokenVersion: version, formTokenExpiresAt: new Date(now.getTime() + FORM_DAYS * 86_400_000) })
+    .where(eq(enrollments.id, enrollmentId));
+  return formUrl(token);
 }

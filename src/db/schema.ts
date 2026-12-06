@@ -123,6 +123,7 @@ export const enrollments = pgTable("enrollments", {
   leadEmail: text("lead_email"),
   leadPhone: text("lead_phone"),
   formTokenHash: text("form_token_hash").unique(),
+  formTokenVersion: integer("form_token_version").notNull().default(1),
   formTokenExpiresAt: ts("form_token_expires_at"),
   confirmedAt: ts("confirmed_at"),
   enrolledAt: ts("enrolled_at"),

@@ -1,0 +1,1 @@
+ALTER TABLE "enrollments" ADD COLUMN "form_token_version" integer DEFAULT 1 NOT NULL;
