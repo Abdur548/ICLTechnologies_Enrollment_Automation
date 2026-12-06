@@ -4,6 +4,7 @@ import {
 import type { PaymentPlan } from "@/domain/instalments";
 import type { ReminderSettings } from "@/domain/settings";
 import type { MessageJob } from "@/domain/messages";
+import type { EnrollmentState } from "@/domain/lifecycle";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow();
@@ -108,7 +109,7 @@ export const guardians = pgTable("guardians", {
   createdAt: createdAt(),
 });
 
-export type EnrollmentStateValue = "lead" | "details_submitted" | "confirmed" | "paid" | "enrolled";
+export type EnrollmentStateValue = EnrollmentState;
 
 export const enrollments = pgTable("enrollments", {
   id: id(),
