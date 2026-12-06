@@ -1,0 +1,119 @@
+import { and, eq } from "drizzle-orm";
+import type { Db } from "@/db/client";
+import { academies, courses, enrollments, instalments, students, users } from "@/db/schema";
+import { nextState } from "@/domain/lifecycle";
+import { channelsFor } from "@/domain/messages";
+import { todayIn } from "@/domain/people";
+import { can, type Action, type Actor } from "@/domain/permissions";
+import { ForbiddenError, NotFoundError } from "./errors";
+import { studentRecipients } from "./leads";
+import { enqueue } from "./outbox";
+import { appUrl } from "./tokens";
+
+type PaymentActor = Actor | "payment_service";
+
+/** Load an enrollment the caller may act on: another academy's is not found, a missing permission is forbidden. */
+async function loadEnrollmentFor(db: Db, by: PaymentActor, enrollmentId: string, action: Action) {
+  const [row] = await db
+    .select({ enrollment: enrollments, academy: academies })
+    .from(enrollments)
+    .innerJoin(academies, eq(academies.id, enrollments.academyId))
+    .where(eq(enrollments.id, enrollmentId));
+  if (!row) throw new NotFoundError();
+  if (by !== "payment_service") {
+    if (by.role !== "admin" && by.academyId !== row.academy.id) throw new NotFoundError();
+    if (!can(by, action, { academyId: row.academy.id })) throw new ForbiddenError();
+  }
+  return row;
+}
+
+/** confirmed → paid → enrolled, a student login, and the welcome and owner messages. */
+async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, academy: typeof academies.$inferSelect, now: Date) {
+  const state = nextState(nextState(enrollment.state, "first_payment"), "enroll");
+  const [moved] = await tx
+    .update(enrollments)
+    .set({ state, enrolledAt: now })
+    .where(and(eq(enrollments.id, enrollment.id), eq(enrollments.state, "confirmed")))
+    .returning({ id: enrollments.id });
+  if (!moved) return false;
+
+  const studentId = enrollment.studentId!;
+  const [student] = await tx.select().from(students).where(eq(students.id, studentId));
+  const [course] = await tx.select().from(courses).where(eq(courses.id, enrollment.courseId!));
+  const [login] = await tx.select({ id: users.id }).from(users).where(eq(users.studentId, studentId));
+  if (!login) await tx.insert(users).values({ academyId: academy.id, role: "student", name: student.name, email: null, studentId });
+
+  const today = todayIn(academy.timeZone, now);
+  const portalUrl = appUrl(`/login?academy=${academy.slug}`);
+  await enqueue(tx, {
+    key: `enr:${enrollment.id}:welcome`,
+    kind: "welcome",
+    academyId: academy.id,
+    sendAt: now.toISOString(),
+    to: await studentRecipients(tx, academy, studentId, "welcome", today),
+    channels: channelsFor("welcome", academy),
+    data: { studentName: student.name, courseName: course.name, academyName: academy.name, portalUrl },
+  });
+  const owners = await tx.select().from(users).where(and(eq(users.academyId, academy.id), eq(users.role, "owner")));
+  await enqueue(tx, {
+    key: `enr:${enrollment.id}:owner_new_paid`,
+    kind: "owner_new_paid",
+    academyId: academy.id,
+    sendAt: now.toISOString(),
+    to: owners.map((o) => ({ name: o.name, role: "owner" as const, email: o.email, phone: null })),
+    channels: channelsFor("owner_new_paid", academy),
+    data: { studentName: student.name, courseName: course.name },
+  });
+  return true;
+}
+
+async function settle(
+  db: Db, by: PaymentActor, input: { enrollmentId: string; number: number; externalRef?: string | null }, status: "paid" | "waived", now: Date,
+): Promise<{ alreadyPaid: boolean; enrolledNow: boolean }> {
+  const { enrollment, academy } = await loadEnrollmentFor(db, by, input.enrollmentId, "payments.mark");
+  const unchanged = { alreadyPaid: true, enrolledNow: false };
+  return db.transaction(async (tx) => {
+    if (input.externalRef) {
+      const [seen] = await tx.select({ id: instalments.id }).from(instalments).where(eq(instalments.externalRef, input.externalRef));
+      if (seen) return unchanged;
+    }
+    const [inst] = await tx
+      .select()
+      .from(instalments)
+      .where(and(eq(instalments.enrollmentId, enrollment.id), eq(instalments.number, input.number)));
+    if (!inst) throw new NotFoundError("No such instalment");
+    const [updated] = await tx
+      .update(instalments)
+      .set({
+        status, paidAt: now, externalRef: input.externalRef ?? null,
+        markedByUserId: by === "payment_service" ? null : by.userId,
+      })
+      .where(and(eq(instalments.id, inst.id), eq(instalments.status, "due")))
+      .returning({ id: instalments.id });
+    if (!updated) return unchanged;
+    const enrolledNow = input.number === 1 && enrollment.state === "confirmed" ? await enroll(tx, enrollment, academy, now) : false;
+    return { alreadyPaid: false, enrolledNow };
+  });
+}
+
+/**
+ * Record that an instalment was paid, by an owner pressing "Mark as paid" or by the payment service.
+ * Safe to call twice: a paid instalment or a repeated payment reference changes nothing.
+ */
+export function recordInstalmentPayment(
+  db: Db, by: PaymentActor, input: { enrollmentId: string; number: number; externalRef?: string | null }, now: Date = new Date(),
+) {
+  return settle(db, by, input, "paid", now);
+}
+
+/** The owner decides an instalment need not be paid. Waiving the first one enrolls the student. */
+export async function waiveInstalment(db: Db, actor: Actor, enrollmentId: string, number: number, now: Date = new Date()): Promise<void> {
+  await settle(db, actor, { enrollmentId, number }, "waived", now);
+}
+
+export async function setPaused(db: Db, actor: Actor, enrollmentId: string, paused: boolean): Promise<void> {
+  const { enrollment } = await loadEnrollmentFor(db, actor, enrollmentId, "student.pause");
+  await db.update(enrollments).set({ paused }).where(eq(enrollments.id, enrollment.id));
+}
+
+export { loadEnrollmentFor };
