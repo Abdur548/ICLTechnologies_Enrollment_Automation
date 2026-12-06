@@ -1,3 +1,55 @@
+import { DateTime } from "luxon";
+
 export type PaymentPlan =
   | { kind: "equal"; count: number }
   | { kind: "deposit_monthly"; depositMinor: number; monthlyCount: number };
+
+export type PlannedInstalment = { number: number; amountMinor: number; dueDate: string };
+
+export class InvalidPlanError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidPlanError";
+  }
+}
+
+const isWholeMinor = (n: number) => Number.isInteger(n) && n >= 0;
+
+/** Due date of instalment index i: always counted from the first date, clamped to month end. */
+function addMonths(firstDueDate: string, i: number): string {
+  return DateTime.fromISO(firstDueDate, { zone: "UTC" }).plus({ months: i }).toISODate()!;
+}
+
+function split(totalMinor: number, count: number): number[] {
+  const base = Math.floor(totalMinor / count);
+  const parts = Array.from({ length: count }, () => base);
+  parts[count - 1] += totalMinor - base * count;
+  return parts;
+}
+
+export function generateInstalments(plan: PaymentPlan, totalMinor: number, firstDueDate: string): PlannedInstalment[] {
+  if (!isWholeMinor(totalMinor) || totalMinor === 0) throw new InvalidPlanError("Total must be a positive whole amount");
+  let amounts: number[];
+  if (plan.kind === "equal") {
+    if (!Number.isInteger(plan.count) || plan.count < 1) throw new InvalidPlanError("At least one instalment is needed");
+    amounts = split(totalMinor, plan.count);
+  } else {
+    if (!Number.isInteger(plan.monthlyCount) || plan.monthlyCount < 1) throw new InvalidPlanError("At least one monthly payment is needed");
+    if (!isWholeMinor(plan.depositMinor) || plan.depositMinor === 0 || plan.depositMinor >= totalMinor) {
+      throw new InvalidPlanError("The deposit must be more than zero and less than the total");
+    }
+    amounts = [plan.depositMinor, ...split(totalMinor - plan.depositMinor, plan.monthlyCount)];
+  }
+  return amounts.map((amountMinor, i) => ({ number: i + 1, amountMinor, dueDate: addMonths(firstDueDate, i) }));
+}
+
+export type InstalmentState = "due" | "overdue" | "paid" | "waived";
+
+export function instalmentStatus(
+  inst: { status: "due" | "paid" | "waived"; dueDate: string },
+  today: string,
+): { state: InstalmentState; daysOverdue: number } {
+  if (inst.status !== "due") return { state: inst.status, daysOverdue: 0 };
+  const days = DateTime.fromISO(today, { zone: "UTC" }).diff(DateTime.fromISO(inst.dueDate, { zone: "UTC" }), "days").days;
+  return days > 0 ? { state: "overdue", daysOverdue: Math.round(days) } : { state: "due", daysOverdue: 0 };
+}
