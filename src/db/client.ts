@@ -12,7 +12,7 @@ export function getDb(): Db {
   if (!current) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL is not set");
-    current = drizzle(new Pool({ connectionString: url }), { schema }) as unknown as Db;
+    current = drizzle(new Pool({ connectionString: url, max: Number(process.env.DB_POOL_MAX) || 10 }), { schema }) as unknown as Db;
   }
   return current;
 }
