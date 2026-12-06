@@ -29,3 +29,13 @@ export function formatDateTime(date: Date, timeZone: string): string {
 export function formatDate(isoDate: string): string {
   return DateTime.fromISO(isoDate).toFormat("d LLL yyyy");
 }
+
+const MAX_REMINDER_MINUTES = 43_200; // 30 days
+
+/** "1440, 60" → [1440, 60] (largest first). Empty → []. Null if any entry isn't 1–43200 whole minutes. */
+export function parseMinutesList(input: string): number[] | null {
+  const parts = input.split(",").map((p) => p.trim()).filter(Boolean);
+  const nums = parts.map(Number);
+  if (nums.some((n) => !Number.isInteger(n) || n < 1 || n > MAX_REMINDER_MINUTES)) return null;
+  return [...new Set(nums)].sort((a, b) => b - a);
+}

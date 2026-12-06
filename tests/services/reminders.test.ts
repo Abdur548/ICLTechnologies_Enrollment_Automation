@@ -56,6 +56,15 @@ describe("dueReminderJobs", () => {
     expect(jobs.map((j) => j.kind)).toEqual(["instalment_overdue"]);
     expect(jobs[0].to.map((r) => r.role)).toEqual(["guardian"]);
   });
+  test("no reminders for a class that has already started or work already due", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await enrolled(db, s);
+    await addSession(db, s.owner, s.course.id, { startsAt: at("2027-01-12T19:00:00Z"), durationMinutes: 60, joinUrl: "https://meet/x" });
+    expect(await keys(db, at("2027-01-12T19:30:00Z"), s.academy.id)).toEqual([]);
+    await addAssignment(db, s.teacher, s.course.id, { title: "Late", dueAt: at("2027-01-14T08:30:00Z") });
+    expect(await keys(db, at("2027-01-14T08:45:00Z"), s.academy.id)).toEqual([]);
+  });
   test("a switched-off academy gets nothing", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);

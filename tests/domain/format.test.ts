@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { formatMoney, localInputToUtc, parseMoney, utcToLocalInput } from "@/domain/format";
+import { formatMoney, localInputToUtc, parseMinutesList, parseMoney, utcToLocalInput } from "@/domain/format";
 
 describe("money", () => {
   test("parses typed amounts into minor units", () => {
@@ -25,5 +25,14 @@ describe("local date-time inputs", () => {
   });
   test("rubbish is null", () => {
     expect(localInputToUtc("", "Europe/London")).toBeNull();
+  });
+});
+
+describe("parseMinutesList", () => {
+  test("reads a comma list of minutes, largest first", () => {
+    expect(parseMinutesList("60, 1440")).toEqual([1440, 60]);
+    expect(parseMinutesList("")).toEqual([]);
+    expect(parseMinutesList("60, soon")).toBeNull();
+    expect(parseMinutesList("50000")).toBeNull();
   });
 });

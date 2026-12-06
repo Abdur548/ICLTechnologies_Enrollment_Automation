@@ -3,7 +3,7 @@ import { Notice, type SearchParams } from "@/components/Notice";
 import { requireActor } from "@/lib/actor";
 import { signOut } from "@/app/login/actions";
 import { listAcademies } from "@/services/academies";
-import { createAcademyAction, setActiveAction } from "./actions";
+import { createAcademyAction, setActiveAction, setWhatsAppAction } from "./actions";
 
 export default async function AdminPage({ searchParams }: { searchParams: SearchParams }) {
   const actor = await requireActor("admin");
@@ -19,7 +19,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
         <h1>Academies</h1>
         <Notice error={sp.error} ok={sp.ok} />
         <table>
-          <thead><tr><th>Name</th><th>Code</th><th>Country</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Code</th><th>Country</th><th>Status</th><th>WhatsApp</th><th /></tr></thead>
           <tbody>
             {academies.map((a) => (
               <tr key={a.id}>
@@ -28,13 +28,19 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                 <td>{a.country} · {a.currency} · {a.timeZone}</td>
                 <td>{a.active ? <span className="badge ok">On</span> : <span className="badge bad">Off</span>}</td>
                 <td>
+                  <form action={setWhatsAppAction.bind(null, a.id, !a.whatsappEnabled)} className="inline">
+                    {a.whatsappEnabled ? "On " : "Off "}
+                    <button className="secondary small">{a.whatsappEnabled ? "Turn off" : "Turn on"}</button>
+                  </form>
+                </td>
+                <td>
                   <form action={setActiveAction.bind(null, a.id, !a.active)} className="inline">
                     <button className="secondary small">{a.active ? "Switch off" : "Switch on"}</button>
                   </form>
                 </td>
               </tr>
             ))}
-            {academies.length === 0 && <tr><td colSpan={5} className="muted">No academies yet.</td></tr>}
+            {academies.length === 0 && <tr><td colSpan={6} className="muted">No academies yet.</td></tr>}
           </tbody>
         </table>
 

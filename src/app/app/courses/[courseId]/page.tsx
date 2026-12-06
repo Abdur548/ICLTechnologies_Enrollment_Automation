@@ -1,12 +1,13 @@
 import { CourseFields } from "@/components/CourseFields";
 import { Notice, type SearchParams } from "@/components/Notice";
 import { formatDateTime, formatMoney, utcToLocalInput } from "@/domain/format";
+import { DEFAULT_REMINDERS } from "@/domain/settings";
 import { orNotFound } from "@/lib/actor";
 import { requireStaff } from "@/lib/staff";
 import { getCourse, listStaff } from "@/services/courses";
 import { listSchedule } from "@/services/schedule";
 import {
-  addAssignmentAction, addSeriesAction, addSessionAction, cancelSessionAction, moveSessionAction, updateCourseAction,
+  addAssignmentAction, addSeriesAction, addSessionAction, cancelSessionAction, moveSessionAction, updateCourseAction, updateReminderSettingsAction,
 } from "../../actions";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -21,6 +22,7 @@ export default async function CoursePage({ params, searchParams }: { params: Pro
   const canEdit = isOwner || course.teaches;
   const tz = academy.timeZone;
   const now = new Date();
+  const reminders = course.reminderSettings ?? DEFAULT_REMINDERS;
   const upcoming = sessions.filter((s) => s.startsAt >= new Date(now.getTime() - 86_400_000));
 
   return (
@@ -132,6 +134,23 @@ export default async function CoursePage({ params, searchParams }: { params: Pro
               <label>Course name<input name="name" required defaultValue={course.name} /></label>
             )}
             <button>Save</button>
+          </form>
+
+          <h2>Reminder timing</h2>
+          <form action={updateReminderSettingsAction.bind(null, courseId)} className="stack card">
+            <p className="muted">Minutes before, separated by commas. 1440 is a day, 60 is an hour. Leave blank for none.</p>
+            <div className="row">
+              <label>Class reminders (minutes before)
+                <input name="classMinutesBefore" defaultValue={reminders.classMinutesBefore.join(", ")} />
+              </label>
+              <label>Due-date reminders (minutes before)
+                <input name="assignmentMinutesBefore" defaultValue={reminders.assignmentMinutesBefore.join(", ")} />
+              </label>
+            </div>
+            <label className="check">
+              <input type="checkbox" name="assignmentMorningOf" defaultChecked={reminders.assignmentMorningOf} /> Also remind on the morning work is due
+            </label>
+            <button>Save reminder timing</button>
           </form>
         </>
       )}

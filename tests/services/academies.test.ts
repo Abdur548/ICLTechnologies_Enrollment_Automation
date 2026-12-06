@@ -21,6 +21,13 @@ describe("academies", () => {
     const s = await seedAcademy(db);
     await expect(createAcademy(db, s.teacher, input)).rejects.toThrow(ForbiddenError);
   });
+  test("only an admin switches WhatsApp on, since ICL sets up the number", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await expect(updateAcademySettings(db, s.owner, s.academy.id, { whatsappEnabled: true })).rejects.toThrow(ForbiddenError);
+    await updateAcademySettings(db, s.admin, s.academy.id, { whatsappEnabled: true });
+    expect((await db.select().from(academies).where(eq(academies.id, s.academy.id)))[0].whatsappEnabled).toBe(true);
+  });
   test("an owner cannot switch their academy off", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
@@ -29,9 +36,9 @@ describe("academies", () => {
   test("an owner updates their own settings but not another academy's", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    await updateAcademySettings(db, s.owner, s.academy.id, { whatsappEnabled: true, classRemindersTo: "guardians_only" });
+    await updateAcademySettings(db, s.owner, s.academy.id, { classRemindersTo: "guardians_only" });
     const [a] = await db.select().from(academies).where(eq(academies.id, s.academy.id));
-    expect(a).toMatchObject({ whatsappEnabled: true, classRemindersTo: "guardians_only" });
+    expect(a).toMatchObject({ whatsappEnabled: false, classRemindersTo: "guardians_only" });
     await expect(updateAcademySettings(db, s.owner, s.otherAcademy.id, { whatsappEnabled: true })).rejects.toThrow(ForbiddenError);
     await expect(updateAcademySettings(db, s.teacher, s.academy.id, { whatsappEnabled: false })).rejects.toThrow(ForbiddenError);
   });

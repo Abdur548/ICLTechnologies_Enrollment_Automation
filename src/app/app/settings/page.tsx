@@ -12,10 +12,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
       <h1>Settings</h1>
       <Notice error={sp.error} ok={sp.ok} />
       <form action={saveSettingsAction} className="stack card">
-        <label className="check">
-          <input type="checkbox" name="whatsappEnabled" defaultChecked={academy.whatsappEnabled} />
-          Send class reminders on WhatsApp as well as email (paid add-on; needs your WhatsApp Business number set up by ICL)
-        </label>
+        <p>
+          WhatsApp class reminders: <strong>{academy.whatsappEnabled ? "on" : "off"}</strong>.{" "}
+          <span className="muted">A paid add-on that ICL sets up with your WhatsApp Business number. Contact ICL to change it.</span>
+        </p>
         <label>Class and due-date reminders go to
           <select name="classRemindersTo" defaultValue={academy.classRemindersTo}>
             <option value="student_and_guardians">The student, with a copy to parents</option>

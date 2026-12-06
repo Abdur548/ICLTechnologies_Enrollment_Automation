@@ -2,7 +2,7 @@
 
 import { act, messageFor, optStr, str } from "@/lib/actions";
 import { requireStaff } from "@/lib/staff";
-import { localInputToUtc, parseMoney } from "@/domain/format";
+import { localInputToUtc, parseMinutesList, parseMoney } from "@/domain/format";
 import type { PaymentPlan } from "@/domain/instalments";
 import { ValidationError } from "@/services/errors";
 import { createCourse, inviteTeacher, updateCourse } from "@/services/courses";
@@ -62,6 +62,25 @@ export async function updateCourseAction(courseId: string, ownerFields: boolean,
   }, `${path}?ok=Saved`);
 }
 
+function minutes(fd: FormData, name: string): number[] {
+  const v = parseMinutesList(str(fd, name));
+  if (v === null) throw new ValidationError("invalid_minutes", "Enter minutes as whole numbers separated by commas, like 1440, 60");
+  return v;
+}
+
+export async function updateReminderSettingsAction(courseId: string, fd: FormData) {
+  const { actor, db } = await requireStaff();
+  const path = `/app/courses/${courseId}`;
+  await act(path, () =>
+    updateCourse(db, actor, courseId, {
+      reminderSettings: {
+        classMinutesBefore: minutes(fd, "classMinutesBefore"),
+        assignmentMinutesBefore: minutes(fd, "assignmentMinutesBefore"),
+        assignmentMorningOf: fd.get("assignmentMorningOf") === "on",
+      },
+    }), `${path}?ok=Reminder timing saved`);
+}
+
 export async function addSeriesAction(courseId: string, fd: FormData) {
   const { actor, db } = await requireStaff();
   const path = `/app/courses/${courseId}`;
@@ -108,7 +127,6 @@ export async function saveSettingsAction(fd: FormData) {
   const { actor, academy, db } = await requireStaff();
   await act("/app/settings", () =>
     updateAcademySettings(db, actor, academy.id, {
-      whatsappEnabled: fd.get("whatsappEnabled") === "on",
       classRemindersTo: str(fd, "classRemindersTo") === "guardians_only" ? "guardians_only" : "student_and_guardians",
       termsUrl: optStr(fd, "termsUrl"),
     }), "/app/settings?ok=Saved");

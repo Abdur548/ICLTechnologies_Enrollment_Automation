@@ -3,7 +3,7 @@
 import { getDb } from "@/db/client";
 import { act, str } from "@/lib/actions";
 import { requireActor } from "@/lib/actor";
-import { createAcademy, setAcademyActive } from "@/services/academies";
+import { createAcademy, setAcademyActive, updateAcademySettings } from "@/services/academies";
 
 const CURRENCY = { GB: "GBP", PK: "PKR", AE: "AED" } as const;
 const ZONE = { GB: "Europe/London", PK: "Asia/Karachi", AE: "Asia/Dubai" } as const;
@@ -28,4 +28,9 @@ export async function createAcademyAction(fd: FormData) {
 export async function setActiveAction(academyId: string, active: boolean) {
   const actor = await requireActor("admin");
   await act("/admin", () => setAcademyActive(getDb(), actor, academyId, active));
+}
+
+export async function setWhatsAppAction(academyId: string, whatsappEnabled: boolean) {
+  const actor = await requireActor("admin");
+  await act("/admin", () => updateAcademySettings(getDb(), actor, academyId, { whatsappEnabled }));
 }

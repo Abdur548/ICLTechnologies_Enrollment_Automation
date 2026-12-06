@@ -3,6 +3,7 @@ import { createTestDb } from "../helpers/test-db";
 import { seedAcademy, type Seed } from "../helpers/fixtures";
 import { confirmedEnrollment } from "../helpers/flows";
 import { setDb, type Db } from "@/db/client";
+import { outbox } from "@/db/schema";
 import { GET as outboxGET } from "@/app/api/n8n/outbox/route";
 import { GET as remindersGET } from "@/app/api/n8n/reminders/route";
 import { POST as sentPOST } from "@/app/api/n8n/sent/route";
@@ -51,6 +52,7 @@ describe("API keys", () => {
 describe("n8n routes", () => {
   test("outbox pages through jobs after a cursor", async () => {
     await confirmedEnrollment(db, s, new Date("2027-01-10T10:00:00Z"));
+    await db.update(outbox).set({ createdAt: new Date(Date.now() - 60_000) }); // past the hold-back
     const res = await outboxGET(req("/api/n8n/outbox?after=0&limit=1", N8N));
     expect(res.status).toBe(200);
     const { jobs } = await res.json();

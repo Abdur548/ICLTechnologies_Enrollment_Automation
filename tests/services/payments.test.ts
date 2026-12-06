@@ -20,7 +20,7 @@ describe("recordInstalmentPayment", () => {
     expect(await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW)).toEqual({ alreadyPaid: false, enrolledNow: true });
     expect(await recordInstalmentPayment(db, "payment_service", { enrollmentId, number: 1, externalRef: "pi_1" }, NOW)).toEqual({ alreadyPaid: true, enrolledNow: false });
     expect((await enrollment(db, enrollmentId)).state).toBe("enrolled");
-    const jobs = (await readOutbox(db, 0, 100)).map((r) => r.job);
+    const jobs = (await readOutbox(db, 0, 100, { settleMs: 0 })).map((r) => r.job);
     expect(jobs.filter((j) => j.kind === "welcome")).toHaveLength(1);
     expect(jobs.filter((j) => j.kind === "owner_new_paid").map((j) => j.to)).toEqual([[{ name: "Olivia Owner", role: "owner", email: "owner@bright.test", phone: null }]]);
     expect(await db.select().from(users).where(eq(users.role, "student"))).toHaveLength(1);

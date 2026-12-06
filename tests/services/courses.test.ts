@@ -37,6 +37,8 @@ describe("courses", () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
     await updateCourse(db, s.teacher, s.course.id, { name: "GCSE Maths (Higher)" });
+    await updateCourse(db, s.teacher, s.course.id, { reminderSettings: { classMinutesBefore: [120], assignmentMinutesBefore: [], assignmentMorningOf: false } });
+    expect((await listCourses(db, s.owner))[0].reminderSettings).toEqual({ classMinutesBefore: [120], assignmentMinutesBefore: [], assignmentMorningOf: false });
     await expect(updateCourse(db, s.teacher, s.course.id, { priceMinor: 1 })).rejects.toThrow(ForbiddenError);
   });
   test("the other academy's owner cannot see this course", async () => {
@@ -50,7 +52,7 @@ describe("courses", () => {
     const s = await seedAcademy(db);
     const { userId } = await inviteTeacher(db, s.owner, { name: "Hana", email: "Hana@bright.test" });
     expect(userId).toBeTruthy();
-    expect((await readOutbox(db, 0, 10)).map((r) => r.job.to[0].email)).toEqual(["hana@bright.test"]);
+    expect((await readOutbox(db, 0, 10, { settleMs: 0 })).map((r) => r.job.to[0].email)).toEqual(["hana@bright.test"]);
     await expect(inviteTeacher(db, s.teacher, { name: "X", email: "x@bright.test" })).rejects.toThrow(ForbiddenError);
   });
 });

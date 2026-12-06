@@ -148,19 +148,33 @@ function phoneOrThrow(raw: string | null, academy: Academy): string | null {
   return phone;
 }
 
-/** An existing student in this academy with the same name and birth date, reachable at one of these emails. */
-async function findReturningStudent(db: Db, academyId: string, name: string, dateOfBirth: string, emails: string[]) {
-  if (emails.length === 0) return null;
+/**
+ * An existing student this unauthenticated form may safely link to: same name and birth date, and
+ * the form adds nobody new. Every guardian email given must already be one of that student's
+ * guardians, and a student email, if given, must be theirs. A form that would add a contact
+ * gets a fresh student record instead, so nobody can attach themselves to someone else's child.
+ * A linked record is never changed by the form.
+ */
+async function reusableStudent(
+  db: Db, academyId: string, s: { name: string; dateOfBirth: string; email: string | null }, guardianEmails: string[],
+) {
+  if (guardianEmails.length === 0 && !s.email) return null;
   const candidates = await db
     .select()
     .from(students)
-    .where(and(eq(students.academyId, academyId), eq(sql`lower(${students.name})`, name.toLowerCase()), eq(students.dateOfBirth, dateOfBirth)));
+    .where(and(eq(students.academyId, academyId), eq(sql`lower(${students.name})`, s.name.toLowerCase()), eq(students.dateOfBirth, s.dateOfBirth)));
   for (const c of candidates) {
-    if (c.email && emails.includes(c.email)) return c;
-    const g = await db.select({ email: guardians.email }).from(guardians).where(eq(guardians.studentId, c.id));
-    if (g.some((x) => emails.includes(x.email))) return c;
+    if (s.email && s.email !== c.email) continue;
+    const known = new Set((await db.select({ email: guardians.email }).from(guardians).where(eq(guardians.studentId, c.id))).map((g) => g.email));
+    if (guardianEmails.every((e) => known.has(e))) return c;
   }
   return null;
+}
+
+/** True when no other enrollment points at this student, so this form owns the record. */
+async function ownsStudent(db: Db, studentId: string, enrollmentId: string): Promise<boolean> {
+  const [r] = await db.select({ n: count() }).from(enrollments).where(and(eq(enrollments.studentId, studentId), ne(enrollments.id, enrollmentId)));
+  return r.n === 0;
 }
 
 export async function submitDetails(db: Db, token: string, raw: DetailsInput, now: Date = new Date()): Promise<void> {
@@ -179,6 +193,9 @@ export async function submitDetails(db: Db, token: string, raw: DetailsInput, no
   if (ageOn(input.student.dateOfBirth, today) < 18 && input.guardians.length === 0) {
     throw new ValidationError("guardian_required", "Students under 18 need a parent or guardian");
   }
+  if (input.guardians.length === 0 && !input.student.email && !input.student.phone) {
+    throw new ValidationError("contact_required", "Please give the student's email or phone so we can reach them");
+  }
   await checkSeat(db, course, enrollment.id);
 
   const studentFields = {
@@ -191,19 +208,31 @@ export async function submitDetails(db: Db, token: string, raw: DetailsInput, no
   const family = input.guardians.map((g) => ({ ...g, phone: phoneOrThrow(g.phone, academy) }));
 
   await db.transaction(async (tx) => {
-    let studentId = enrollment.studentId;
-    if (!studentId) {
-      const emails = [studentFields.email, ...family.map((g) => g.email)].filter((e): e is string => !!e);
-      studentId = (await findReturningStudent(tx, academy.id, studentFields.name, studentFields.dateOfBirth, emails))?.id ?? null;
-    }
-    if (studentId) {
+    const writeGuardians = async (id: string) => {
+      await tx.delete(guardians).where(eq(guardians.studentId, id));
+      if (family.length) await tx.insert(guardians).values(family.map((g) => ({ ...g, academyId: academy.id, studentId: id })));
+    };
+    let studentId: string;
+    if (enrollment.studentId && (await ownsStudent(tx, enrollment.studentId, enrollment.id))) {
+      // Correcting this form's own record.
+      studentId = enrollment.studentId;
       await tx.update(students).set(studentFields).where(eq(students.id, studentId));
+      await writeGuardians(studentId);
     } else {
-      studentId = (await tx.insert(students).values({ ...studentFields, academyId: academy.id }).returning({ id: students.id }))[0].id;
+      const reuse = await reusableStudent(tx, academy.id, studentFields, family.map((g) => g.email));
+      if (reuse) {
+        studentId = reuse.id;
+      } else {
+        studentId = (await tx.insert(students).values({ ...studentFields, academyId: academy.id }).returning({ id: students.id }))[0].id;
+        await writeGuardians(studentId);
+      }
     }
-    await tx.delete(guardians).where(eq(guardians.studentId, studentId));
-    if (family.length) await tx.insert(guardians).values(family.map((g) => ({ ...g, academyId: academy.id, studentId: studentId! })));
-    await tx.update(enrollments).set({ state: newState, courseId: course.id, studentId }).where(eq(enrollments.id, enrollment.id));
+    const [moved] = await tx
+      .update(enrollments)
+      .set({ state: newState, courseId: course.id, studentId })
+      .where(and(eq(enrollments.id, enrollment.id), eq(enrollments.state, enrollment.state)))
+      .returning({ id: enrollments.id });
+    if (!moved) throw new ValidationError("already_confirmed", "This enrollment has already been confirmed");
   });
 }
 

@@ -66,13 +66,13 @@ describe("sign-in links", () => {
     const db = await createTestDb();
     await seedAcademy(db);
     expect(await requestLoginLink(db, "bright", "nobody@example.com", T0)).toEqual({ devLinks: [] });
-    expect(await readOutbox(db, 0, 100)).toEqual([]);
+    expect(await readOutbox(db, 0, 100, { settleMs: 0 })).toEqual([]);
   });
   test("a link request queues a login_link message to the email given", async () => {
     const db = await createTestDb();
     await seedAcademy(db);
     await requestLoginLink(db, "bright", "tom@bright.test", T0);
-    const [row] = await readOutbox(db, 0, 100);
+    const [row] = await readOutbox(db, 0, 100, { settleMs: 0 });
     expect(row.job).toMatchObject({ kind: "login_link", to: [{ email: "tom@bright.test" }], channels: ["email"] });
     expect(row.job.key).toMatch(/^login:/);
   });

@@ -73,6 +73,7 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     .from(classSessions)
     .where(and(eq(classSessions.academyId, academy.id), eq(classSessions.cancelled, false), gte(classSessions.startsAt, from), lte(classSessions.startsAt, horizon)));
   for (const session of sessions) {
+    if (session.startsAt <= now) continue; // never remind about a class that has started
     const course = courseById.get(session.courseId)!;
     const settings = course.reminderSettings ?? DEFAULT_REMINDERS;
     for (const { enrollment, student } of enrolled) {
@@ -92,6 +93,7 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     .from(assignments)
     .where(and(eq(assignments.academyId, academy.id), gte(assignments.dueAt, from), lte(assignments.dueAt, horizon)));
   for (const a of work) {
+    if (a.dueAt <= now) continue; // never remind about work already due
     const course = courseById.get(a.courseId)!;
     const settings = course.reminderSettings ?? DEFAULT_REMINDERS;
     for (const { enrollment, student } of enrolled) {

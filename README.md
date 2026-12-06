@@ -53,7 +53,7 @@ The end-to-end test uses your installed Chrome. Set `PW_CHANNEL=msedge` to use E
 
 All n8n routes need the header `x-icl-key: <N8N_API_KEY>`.
 
-- `GET /api/n8n/outbox?after=<id>&limit=<1-500>` → `{ jobs: [{ id, job }] }`. Messages caused by events: details-form links, payment requests, welcome messages, owner notices, sign-in links. Keep the last `id` you processed and pass it as `after`.
+- `GET /api/n8n/outbox?after=<id>&limit=<1-500>` → `{ jobs: [{ id, job }] }`. Messages caused by events: details-form links, payment requests, welcome messages, owner notices, sign-in links. Keep the last `id` you processed and pass it as `after`. A job becomes readable about 10 seconds after it is created, so a message never slips behind your cursor.
 - `GET /api/n8n/reminders` → `{ jobs: [job] }`. Reminders due in the last 6 hours that have not been recorded as sent: classes, due dates, instalments, lead nudges, the owner's Monday summary. Poll every 15 minutes.
 - `POST /api/n8n/sent` with `{ key, channel: "email" | "whatsapp", status: "sent" | "failed" }` → `204`. Report every delivery, so a reminder is not sent twice.
 

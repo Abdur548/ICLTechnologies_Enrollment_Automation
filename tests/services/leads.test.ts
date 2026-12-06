@@ -37,7 +37,7 @@ describe("leads", () => {
     const s = await seedAcademy(db);
     const { enrollmentId } = await lead(db, s);
     expect(await state(db, enrollmentId)).toBe("lead");
-    const [row] = await readOutbox(db, 0, 10);
+    const [row] = await readOutbox(db, 0, 10, { settleMs: 0 });
     expect(row.job).toMatchObject({ key: `lead:${enrollmentId}:details_link`, kind: "details_link", to: [{ role: "lead", email: "sara@example.com" }] });
     expect(String(row.job.data.formUrl)).toContain("/f/");
   });
@@ -113,7 +113,7 @@ describe("details and confirmation", () => {
     const inst = await db.select().from(instalments).where(eq(instalments.enrollmentId, enrollmentId)).orderBy(instalments.number);
     expect(inst.map((i) => [i.amountMinor, i.dueDate])).toEqual([[10000, "2027-01-10"], [10000, "2027-02-10"], [10000, "2027-03-10"]]);
     expect(await db.select().from(consents)).toHaveLength(1);
-    const pay = (await readOutbox(db, 0, 10)).find((r) => r.job.kind === "payment_request")!;
+    const pay = (await readOutbox(db, 0, 10, { settleMs: 0 })).find((r) => r.job.kind === "payment_request")!;
     expect(pay.job.key).toBe(`enr:${enrollmentId}:payment_request`);
     expect(pay.job.to.map((r) => r.role)).toEqual(["guardian"]);
     expect(pay.job.data).toMatchObject({ amountMinor: 10000, currency: "GBP", dueDate: "2027-01-10", paymentUrl: null });
@@ -152,6 +152,59 @@ describe("details and confirmation", () => {
     const second = await lead(db, s);
     await submitDetails(db, second.token, details(s), NOW);
     expect(await db.select().from(students)).toHaveLength(1);
+  });
+});
+
+describe("returning students and strangers", () => {
+  const dad = { name: "Omar Khan", email: "omar@example.com", phone: null, relationship: "father" };
+  const sara = { name: "Sara Khan", email: "sara@example.com", phone: "07911 123456", relationship: "mother" };
+  const guardiansOf = async (db: Db, studentId: string) =>
+    (await db.select().from(guardians).where(eq(guardians.studentId, studentId))).map((g) => g.email).sort();
+
+  test("a stranger's form cannot attach to an existing child or change their record", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const first = await lead(db, s);
+    await submitDetails(db, first.token, details(s, { student: { name: "Ali Khan", dateOfBirth: "2015-04-01", phone: "07911 000111" } }), NOW);
+    const [original] = await db.select().from(students);
+    const second = await lead(db, s);
+    await submitDetails(db, second.token, details(s, {
+      student: { name: "Ali Khan", dateOfBirth: "2015-04-01", phone: "07912 345678" },
+      guardians: [sara, { name: "Mallory", email: "mallory@evil.test", relationship: "uncle" }],
+    }), NOW);
+    expect(await guardiansOf(db, original.id)).toEqual(["sara@example.com"]);
+    expect((await db.select().from(students).where(eq(students.id, original.id)))[0].phone).toBe("+447911000111");
+    expect(await db.select().from(students)).toHaveLength(2);
+  });
+  test("re-enrolling with one of two parents keeps both parents", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const first = await lead(db, s);
+    await submitDetails(db, first.token, details(s, { guardians: [sara, dad] }), NOW);
+    const second = await lead(db, s);
+    await submitDetails(db, second.token, details(s, { guardians: [sara] }), NOW);
+    const all = await db.select().from(students);
+    expect(all).toHaveLength(1);
+    expect(await guardiansOf(db, all[0].id)).toEqual(["omar@example.com", "sara@example.com"]);
+  });
+  test("resubmitting a form that reused a shared record does not change it", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const first = await lead(db, s);
+    await submitDetails(db, first.token, details(s, { guardians: [sara, dad] }), NOW);
+    const second = await lead(db, s);
+    await submitDetails(db, second.token, details(s, { guardians: [sara] }), NOW);
+    await submitDetails(db, second.token, details(s, { guardians: [{ ...sara, email: "new@evil.test" }] }), NOW);
+    const [shared] = await db.select().from(students).orderBy(students.createdAt);
+    expect(await guardiansOf(db, shared.id)).toEqual(["omar@example.com", "sara@example.com"]);
+  });
+  test("an adult with no guardian must give an email or phone", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { token } = await lead(db, s);
+    await expect(
+      submitDetails(db, token, details(s, { filledBy: "student", student: { name: "Adult", dateOfBirth: "1990-01-01" }, guardians: [] }), NOW),
+    ).rejects.toMatchObject({ code: "contact_required" });
   });
 });
 

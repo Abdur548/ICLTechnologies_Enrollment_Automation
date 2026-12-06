@@ -44,6 +44,8 @@ export type AcademySettingsPatch = {
 
 export async function updateAcademySettings(db: Db, actor: Actor, academyId: string, patch: AcademySettingsPatch): Promise<void> {
   if (!can(actor, "academy.settings", { academyId })) throw new ForbiddenError();
+  // WhatsApp is a paid add-on that ICL sets up (the academy's Business number and templates in n8n).
+  if (patch.whatsappEnabled !== undefined && actor.role !== "admin") throw new ForbiddenError("ICL switches WhatsApp on for you");
   await db.update(academies).set(patch).where(eq(academies.id, academyId));
 }
 

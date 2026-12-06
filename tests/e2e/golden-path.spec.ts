@@ -57,8 +57,13 @@ test("an academy goes from setup to a student seeing their next class", async ({
   await page.getByLabel("Email", { exact: true }).fill("sara@example.com");
   await page.getByRole("button", { name: "Add lead" }).click();
   await expect(page.getByText("Lead added")).toBeVisible();
-  const outbox = await (await request.get("/api/n8n/outbox", { headers: { "x-icl-key": "e2e-n8n-key" } })).json();
-  const formUrl: string = outbox.jobs.find((j: { job: { kind: string } }) => j.job.kind === "details_link").job.data.formUrl;
+  // Jobs become readable after a short hold-back, so wait for it.
+  let formUrl = "";
+  await expect.poll(async () => {
+    const outbox = await (await request.get("/api/n8n/outbox", { headers: { "x-icl-key": "e2e-n8n-key" } })).json();
+    formUrl = outbox.jobs.find((j: { job: { kind: string } }) => j.job.kind === "details_link")?.job.data.formUrl ?? "";
+    return formUrl;
+  }, { timeout: 30_000, intervals: [1_000] }).not.toBe("");
 
   // 4. The parent fills in a 12-year-old's details and confirms with consent.
   await page.goto(new URL(formUrl).pathname);

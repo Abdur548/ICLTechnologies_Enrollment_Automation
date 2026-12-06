@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { courses, courseTeachers, enrollments, instalments, students } from "@/db/schema";
+import { teacherIdsOf } from "./access";
 import { instalmentStatus, type InstalmentState } from "@/domain/instalments";
 import type { EnrollmentState } from "@/domain/lifecycle";
 import { todayIn } from "@/domain/people";
@@ -75,15 +76,22 @@ export async function listStudents(db: Db, actor: Actor, filter: { courseId?: st
   });
 }
 
-/** Issue a fresh details-form link for staff to send themselves. The previous link stops working. */
+/**
+ * Issue a fresh details-form link for staff to send themselves; the previous link stops working.
+ * Only before confirmation (after that the form page shows payments), and a teacher only for
+ * leads or for courses they teach.
+ */
 export async function newFormLink(db: Db, actor: Actor, enrollmentId: string, now: Date = new Date()): Promise<string> {
   const academyId = academyOf(actor);
   if (!can(actor, "lead.create", { academyId })) throw new ForbiddenError();
   const [current] = await db
-    .select({ version: enrollments.formTokenVersion })
+    .select({ version: enrollments.formTokenVersion, state: enrollments.state, courseId: enrollments.courseId })
     .from(enrollments)
     .where(and(eq(enrollments.id, enrollmentId), eq(enrollments.academyId, academyId)));
-  if (!current) throw new NotFoundError();
+  if (!current || (current.state !== "lead" && current.state !== "details_submitted")) throw new NotFoundError();
+  if (current.courseId && !can(actor, "student.read", { academyId, courseTeacherIds: await teacherIdsOf(db, current.courseId) })) {
+    throw new NotFoundError();
+  }
   const version = current.version + 1;
   const { token, hash } = formToken(enrollmentId, version);
   await db

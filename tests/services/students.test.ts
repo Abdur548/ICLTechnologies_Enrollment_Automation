@@ -5,7 +5,7 @@ import { seedAcademy } from "../helpers/fixtures";
 import { confirmedEnrollment } from "../helpers/flows";
 import { listStudents, newFormLink } from "@/services/students";
 import { createCourse } from "@/services/courses";
-import { createLead, getForm } from "@/services/leads";
+import { createLead, getForm, submitDetails } from "@/services/leads";
 import { ForbiddenError, NotFoundError } from "@/services/errors";
 import { enrollments } from "@/db/schema";
 
@@ -60,6 +60,19 @@ describe("listStudents", () => {
 });
 
 describe("newFormLink", () => {
+  test("not for students past the details stage, nor for courses a teacher doesn't teach", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { enrollmentId } = await confirmedEnrollment(db, s, NOW);
+    await expect(newFormLink(db, s.owner, enrollmentId, NOW)).rejects.toThrow(NotFoundError);
+    const { formUrl, enrollmentId: other } = await createLead(db, s.owner, s.academy.id, { name: "L", email: "l@x.com" }, "manual", NOW);
+    await submitDetails(db, formUrl.split("/f/")[1], {
+      courseId: s.course.id, filledBy: "guardian", student: { name: "Kid", dateOfBirth: "2015-01-01" },
+      guardians: [{ name: "L", email: "l@x.com", relationship: "mother" }],
+    }, NOW);
+    await expect(newFormLink(db, s.otherTeacher, other, NOW)).rejects.toThrow(NotFoundError);
+    expect(await newFormLink(db, s.teacher, other, NOW)).toContain("/f/");
+  });
   test("issues a working link and retires the old one", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
