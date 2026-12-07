@@ -1,6 +1,8 @@
+import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, courses, courseTeachers, users } from "@/db/schema";
 import type { Actor } from "@/domain/permissions";
+import { hashPassword } from "@/services/passwords";
 
 type AcademyRow = typeof academies.$inferSelect;
 type CourseRow = typeof courses.$inferSelect;
@@ -51,4 +53,9 @@ export async function seedAcademy(db: Db, overrides: Partial<typeof academies.$i
   await db.insert(courseTeachers).values({ courseId: course.id, userId: teacher.userId });
 
   return { academy, admin, owner, teacher, otherTeacher, course, otherAcademy, otherOwner };
+}
+
+/** Give a seeded account a password (seeded accounts start without one). */
+export async function setPassword(db: Db, actor: Actor, password: string): Promise<void> {
+  await db.update(users).set({ passwordHash: await hashPassword(password) }).where(eq(users.id, actor.userId));
 }

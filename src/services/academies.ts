@@ -2,7 +2,8 @@ import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, users } from "@/db/schema";
 import { can, type Actor } from "@/domain/permissions";
-import { ForbiddenError } from "./errors";
+import { issueLink, normalEmail } from "./auth";
+import { ForbiddenError, ValidationError } from "./errors";
 
 export type NewAcademy = {
   name: string;
@@ -18,16 +19,19 @@ function requireAdmin(actor: Actor) {
   if (actor.role !== "admin") throw new ForbiddenError();
 }
 
-export async function createAcademy(db: Db, actor: Actor, input: NewAcademy): Promise<{ academyId: string; ownerUserId: string }> {
+/** Create an academy and its owner, and email the owner a link to set their password. */
+export async function createAcademy(
+  db: Db, actor: Actor, input: NewAcademy, now: Date = new Date(),
+): Promise<{ academyId: string; ownerUserId: string; setPasswordUrl: string }> {
   requireAdmin(actor);
+  const { ownerName, ownerEmail, ...academy } = input;
+  const email = normalEmail(ownerEmail);
+  const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
+  if (taken) throw new ValidationError("email_taken", "That email already has an account");
   return db.transaction(async (tx) => {
-    const { ownerName, ownerEmail, ...academy } = input;
     const [a] = await tx.insert(academies).values({ ...academy, slug: academy.slug.toLowerCase() }).returning({ id: academies.id });
-    const [u] = await tx
-      .insert(users)
-      .values({ academyId: a.id, role: "owner", name: ownerName, email: ownerEmail.trim().toLowerCase() })
-      .returning({ id: users.id });
-    return { academyId: a.id, ownerUserId: u.id };
+    const [u] = await tx.insert(users).values({ academyId: a.id, role: "owner", name: ownerName.trim(), email }).returning({ id: users.id });
+    return { academyId: a.id, ownerUserId: u.id, setPasswordUrl: await issueLink(tx, u.id, "set_password", now) };
   });
 }
 

@@ -5,7 +5,7 @@ import { generateInstalments, type PaymentPlan } from "@/domain/instalments";
 import { can, type Actor } from "@/domain/permissions";
 import { DEFAULT_REMINDERS, type ReminderSettings } from "@/domain/settings";
 import { academyOf, loadAcademy, loadCourseFor } from "./access";
-import { requestLoginLink } from "./auth";
+import { issueLink, normalEmail } from "./auth";
 import { ForbiddenError, ValidationError } from "./errors";
 
 export { DEFAULT_REMINDERS, type ReminderSettings };
@@ -41,14 +41,19 @@ function checkCourse(c: Pick<NewCourse, "paymentPlan" | "priceMinor" | "startDat
   if (c.seatLimit != null && (!Number.isInteger(c.seatLimit) || c.seatLimit < 1)) throw new ValidationError("invalid_seat_limit");
 }
 
-export async function inviteTeacher(db: Db, actor: Actor, input: { name: string; email: string }): Promise<{ userId: string }> {
+/** Add a teacher and email them a link to set their password. */
+export async function inviteTeacher(
+  db: Db, actor: Actor, input: { name: string; email: string }, now: Date = new Date(),
+): Promise<{ userId: string; setPasswordUrl: string }> {
   const academyId = academyOf(actor);
   if (!can(actor, "teacher.invite", { academyId })) throw new ForbiddenError();
-  const email = input.email.trim().toLowerCase();
-  const [u] = await db.insert(users).values({ academyId, role: "teacher", name: input.name.trim(), email }).returning({ id: users.id });
-  const academy = await loadAcademy(db, academyId);
-  await requestLoginLink(db, academy.slug, email);
-  return { userId: u.id };
+  const email = normalEmail(input.email);
+  const [taken] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
+  if (taken) throw new ValidationError("email_taken", "That email already has an account");
+  return db.transaction(async (tx) => {
+    const [u] = await tx.insert(users).values({ academyId, role: "teacher", name: input.name.trim(), email }).returning({ id: users.id });
+    return { userId: u.id, setPasswordUrl: await issueLink(tx, u.id, "set_password", now) };
+  });
 }
 
 export async function createCourse(db: Db, actor: Actor, input: NewCourse): Promise<{ courseId: string }> {

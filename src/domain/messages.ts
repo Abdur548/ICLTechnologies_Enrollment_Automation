@@ -11,7 +11,9 @@ export type MessageKind =
   | "owner_new_paid"
   | "owner_overdue"
   | "owner_weekly"
-  | "login_link";
+  | "verify_email"
+  | "set_password"
+  | "password_reset";
 
 export type Channel = "email" | "whatsapp";
 

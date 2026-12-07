@@ -1,4 +1,4 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { getDb } from "@/db/client";
 import type { Actor, Role } from "@/domain/permissions";
@@ -6,6 +6,18 @@ import { getActor } from "@/services/auth";
 import { ForbiddenError, NotFoundError } from "@/services/errors";
 
 export const SESSION_COOKIE = "sid";
+
+/** Store a new session in the browser: http-only, 30 days, secure over HTTPS. */
+export async function setSessionCookie(sessionToken: string): Promise<void> {
+  const proto = (await headers()).get("x-forwarded-proto");
+  (await cookies()).set(SESSION_COOKIE, sessionToken, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production" || proto === "https",
+    path: "/",
+    maxAge: 30 * 86_400,
+  });
+}
 
 export async function currentActor(): Promise<Actor | null> {
   const sid = (await cookies()).get(SESSION_COOKIE)?.value;

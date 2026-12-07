@@ -47,12 +47,14 @@ describe("courses", () => {
     await expect(updateCourse(db, s.otherOwner, s.course.id, { name: "x" })).rejects.toThrow(NotFoundError);
     expect((await listCourses(db, s.otherOwner)).map((c) => c.id)).not.toContain(s.course.id);
   });
-  test("inviting a teacher creates them and queues a sign-in link", async () => {
+  test("inviting a teacher creates them and emails a set-password link", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    const { userId } = await inviteTeacher(db, s.owner, { name: "Hana", email: "Hana@bright.test" });
+    const { userId, setPasswordUrl } = await inviteTeacher(db, s.owner, { name: "Hana", email: "Hana@bright.test" });
     expect(userId).toBeTruthy();
-    expect((await readOutbox(db, 0, 10, { settleMs: 0 })).map((r) => r.job.to[0].email)).toEqual(["hana@bright.test"]);
+    expect((await readOutbox(db, 0, 10, { settleMs: 0 })).map((r) => [r.job.kind, r.job.to[0].email, r.job.data.url]))
+      .toEqual([["set_password", "hana@bright.test", setPasswordUrl]]);
+    expect(await inviteTeacher(db, s.owner, { name: "Owner again", email: "OWNER@bright.test" }).catch((e) => e.code)).toBe("email_taken");
     await expect(inviteTeacher(db, s.teacher, { name: "X", email: "x@bright.test" })).rejects.toThrow(ForbiddenError);
   });
 });
