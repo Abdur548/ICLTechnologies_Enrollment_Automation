@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { count, countDistinct, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { academies, users } from "@/db/schema";
+import { academies, courses, enrollments, users } from "@/db/schema";
 import { can, type Actor } from "@/domain/permissions";
 import { issueLink, normalEmail } from "./auth";
 import { ForbiddenError, ValidationError } from "./errors";
@@ -52,9 +52,21 @@ export async function updateAcademySettings(db: Db, actor: Actor, academyId: str
   await db.update(academies).set(patch).where(eq(academies.id, academyId));
 }
 
+/**
+ * Every academy for the admin, with its numbers: student sign-ups, students enrolled in at least one
+ * course, and active courses. Individual students' details stay with the academy.
+ */
 export async function listAcademies(db: Db, actor: Actor) {
   requireAdmin(actor);
-  return db.select().from(academies).orderBy(academies.name);
+  const [rows, signups, enrolled, activeCourses] = await Promise.all([
+    db.select().from(academies).orderBy(academies.name),
+    db.select({ academyId: users.academyId, n: count() }).from(users).where(eq(users.role, "student")).groupBy(users.academyId),
+    db.select({ academyId: enrollments.academyId, n: countDistinct(enrollments.studentId) })
+      .from(enrollments).where(eq(enrollments.state, "enrolled")).groupBy(enrollments.academyId),
+    db.select({ academyId: courses.academyId, n: count() }).from(courses).where(eq(courses.active, true)).groupBy(courses.academyId),
+  ]);
+  const of = (counts: { academyId: string | null; n: number }[], academyId: string) => counts.find((c) => c.academyId === academyId)?.n ?? 0;
+  return rows.map((a) => ({ ...a, signups: of(signups, a.id), enrolled: of(enrolled, a.id), activeCourses: of(activeCourses, a.id) }));
 }
 
 export async function getAcademyBySlug(db: Db, slug: string) {
