@@ -112,6 +112,17 @@ describe("getStudentDashboard", () => {
     expect(d.openCourses).toEqual([]);
   });
 
+  test("until the first payment, later instalments read as due from today and are never overdue", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { actor } = await signedUpStudent(db, s, NOW);
+    await enrollStudent(db, actor, s.course.id, details, manual, NOW); // dated 10 Jan, 10 Feb, 10 Mar
+    const d = await getStudentDashboard(db, actor, new Date("2027-02-15T10:00:00Z"));
+    expect(d.enrollments[0].instalments.map((i) => [i.number, i.dueDate, i.state])).toEqual([
+      [1, "2027-01-10", "overdue"], [2, "2027-03-15", "due"], [3, "2027-04-15", "due"],
+    ]);
+  });
+
   test("a course with no seats left is shown as full", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);

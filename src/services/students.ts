@@ -1,8 +1,8 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { courses, courseTeachers, enrollments, instalments, students, users } from "@/db/schema";
-import { instalmentStatus, type InstalmentState } from "@/domain/instalments";
-import type { EnrollmentState } from "@/domain/lifecycle";
+import { instalmentView, type InstalmentState } from "@/domain/instalments";
+import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { ageOn, todayIn } from "@/domain/people";
 import { can, type Actor } from "@/domain/permissions";
 import { academyOf, loadAcademy, loadCourseFor } from "./access";
@@ -53,7 +53,7 @@ export async function listStudents(db: Db, actor: Actor, filter: { courseId?: st
   return rows.map(({ enrollment: e, student, courseName }) => {
     const plan = all
       .filter((i) => i.enrollmentId === e.id)
-      .map((i) => ({ number: i.number, amountMinor: i.amountMinor, dueDate: i.dueDate, ...instalmentStatus(i, today) }));
+      .map((i) => ({ number: i.number, amountMinor: i.amountMinor, ...instalmentView(i, firstPaymentMade(e.state), today) }));
     const needsAttention =
       (e.state === "confirmed" && (e.confirmedAt?.getTime() ?? Infinity) <= staleBefore) ||
       plan.some((i) => i.daysOverdue >= ATTENTION_DAYS);

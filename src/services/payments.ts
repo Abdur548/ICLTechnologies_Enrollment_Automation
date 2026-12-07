@@ -1,8 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, courses, enrollments, instalments, students, users } from "@/db/schema";
+import { dueFromFirstPayment } from "@/domain/instalments";
 import { nextState } from "@/domain/lifecycle";
 import { channelsFor } from "@/domain/messages";
+import { todayIn } from "@/domain/people";
 import { can, type Action, type Actor } from "@/domain/permissions";
 import { ForbiddenError, NotFoundError } from "./errors";
 import { enqueue } from "./outbox";
@@ -26,7 +28,10 @@ async function loadEnrollmentFor(db: Db, by: PaymentActor, enrollmentId: string,
   return row;
 }
 
-/** confirmed → paid → enrolled, and the welcome and owner messages. The student already has their own login. */
+/**
+ * confirmed → paid → enrolled, the later instalments dated from the first payment, and the welcome
+ * and owner messages. The student already has their own login.
+ */
 async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, academy: typeof academies.$inferSelect, now: Date) {
   const state = nextState(nextState(enrollment.state, "first_payment"), "enroll");
   const [moved] = await tx
@@ -35,6 +40,16 @@ async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, acade
     .where(and(eq(enrollments.id, enrollment.id), eq(enrollments.state, "confirmed")))
     .returning({ id: enrollments.id });
   if (!moved) return false;
+
+  // The schedule starts from the first payment: the later instalments fall due a month apart from today.
+  const paidOn = todayIn(academy.timeZone, now);
+  const later = await tx
+    .select({ id: instalments.id, number: instalments.number })
+    .from(instalments)
+    .where(and(eq(instalments.enrollmentId, enrollment.id), gt(instalments.number, 1), eq(instalments.status, "due")));
+  for (const inst of later) {
+    await tx.update(instalments).set({ dueDate: dueFromFirstPayment(paidOn, inst.number) }).where(eq(instalments.id, inst.id));
+  }
 
   const studentId = enrollment.studentId!;
   const [student] = await tx.select().from(students).where(eq(students.id, studentId));

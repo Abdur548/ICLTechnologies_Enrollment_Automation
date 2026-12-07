@@ -118,4 +118,14 @@ describe("dueReminderJobs", () => {
     expect(jobs.map((j) => j.key)).toEqual([`weekly:${s.academy.id}:2027-W02`]);
     expect(jobs[0].data).toMatchObject({ newSignups: 1, newlyEnrolled: 1 });
   });
+  test("until the first payment only instalment 1 is chased or counted as overdue", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await confirmedEnrollment(db, s, NOW); // instalments dated 10 Jan, 10 Feb, 10 Mar; nothing paid
+    // When instalment 2's 3-day nudge and its 7-day owner alert would fall if its date counted:
+    expect(await keys(db, at("2027-02-07T09:05:00Z"), s.academy.id)).toEqual([]);
+    expect(await keys(db, at("2027-02-17T09:05:00Z"), s.academy.id)).toEqual([]);
+    const weekly = (await dueReminderJobs(db, at("2027-02-15T09:05:00Z"))).filter((j) => j.academyId === s.academy.id && j.kind === "owner_weekly");
+    expect(weekly.map((j) => j.data.overdueInstalments)).toEqual([1]);
+  });
 });

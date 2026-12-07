@@ -1,9 +1,10 @@
-import { and, count, eq, gte, inArray, isNull, lte } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { DateTime } from "luxon";
 import type { Db } from "@/db/client";
 import {
   academies, assignments, classSessions, courses, enrollments, instalments, messageLog, students, users,
 } from "@/db/schema";
+import { firstPaymentMade } from "@/domain/lifecycle";
 import { channelsFor, recipientsFor, type MessageJob, type MessageKind, type Recipient } from "@/domain/messages";
 import { todayIn } from "@/domain/people";
 import {
@@ -100,7 +101,8 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     }
   }
 
-  // Instalments still due, paused or not.
+  // Instalments still due, paused or not. Until the first payment, only instalment 1 is chased:
+  // the later ones have no real date until it is paid.
   const dueSoon = await db
     .select()
     .from(instalments)
@@ -114,6 +116,7 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     const row = active.find((a) => a.enrollment.id === inst.enrollmentId);
     if (!row) continue;
     const { student, enrollment } = row;
+    if (inst.number > 1 && !firstPaymentMade(enrollment.state)) continue;
     const course = courseById.get(enrollment.courseId!)!;
     const data = {
       studentName: student.name, courseName: course.name, number: inst.number, amountMinor: inst.amountMinor,
@@ -161,7 +164,10 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
       .select({ n: count() })
       .from(instalments)
       .innerJoin(enrollments, eq(enrollments.id, instalments.enrollmentId))
-      .where(and(eq(instalments.academyId, academy.id), eq(instalments.status, "due"), lte(instalments.dueDate, DateTime.fromISO(today).minus({ days: 1 }).toISODate()!)));
+      .where(and(
+        eq(instalments.academyId, academy.id), eq(instalments.status, "due"), lte(instalments.dueDate, DateTime.fromISO(today).minus({ days: 1 }).toISODate()!),
+        or(eq(instalments.number, 1), inArray(enrollments.state, ["paid", "enrolled"])), // later ones count once the first is paid
+      ));
     jobs.push(job(`weekly:${academy.id}:${weekly.isoWeek}`, "owner_weekly", weekly.sendAt, owners, {
       academyName: academy.name, newSignups: newSignups.n, newlyEnrolled: newlyEnrolled.n, overdueInstalments: overdue.n, sessionsNext7Days: sessionsNext7Days.n,
     }));

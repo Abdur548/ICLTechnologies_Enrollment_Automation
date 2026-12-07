@@ -2,8 +2,8 @@ import { and, asc, count, eq, gte, inArray, lte } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, assignments, classSessions, courses, enrollments, instalments, students, users } from "@/db/schema";
 import { summariseSchedule } from "@/domain/format";
-import { generateInstalments, instalmentStatus, type InstalmentState, type PlannedInstalment } from "@/domain/instalments";
-import type { EnrollmentState } from "@/domain/lifecycle";
+import { generateInstalments, instalmentView, type InstalmentState, type PlannedInstalment } from "@/domain/instalments";
+import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { todayIn } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
 import { cleanDetails, isUuid } from "./enrollment";
@@ -152,7 +152,10 @@ export async function getStudentDashboard(db: Db, actor: Actor, now: Date = new 
       paused: enrollment.paused,
       instalments: plans
         .filter((i) => i.enrollmentId === enrollment.id)
-        .map((i) => ({ number: i.number, amountMinor: i.amountMinor, dueDate: i.dueDate, state: instalmentStatus(i, today).state })),
+        .map((i) => {
+          const { dueDate, state } = instalmentView(i, firstPaymentMade(enrollment.state), today);
+          return { number: i.number, amountMinor: i.amountMinor, dueDate, state };
+        }),
     })),
     openCourses: open,
   };

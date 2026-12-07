@@ -70,6 +70,19 @@ describe("recordInstalmentPayment", () => {
     expect((await enrollment(db, enrollmentId)).state).toBe("enrolled");
     await expect(waiveInstalment(db, s.teacher, enrollmentId, 2, NOW)).rejects.toThrow(ForbiddenError);
   });
+  test("a first payment marked by hand or waived later starts the later instalments from that day", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const plan = async (id: string) =>
+      (await db.select().from(instalments).where(eq(instalments.enrollmentId, id)).orderBy(instalments.number)).map((i) => [i.number, i.dueDate, i.status]);
+    const paid = await confirmedEnrollment(db, s, NOW, { studentName: "Ali Khan" }); // dated 10 Jan, 10 Feb, 10 Mar
+    const waived = await confirmedEnrollment(db, s, NOW, { studentName: "Sara Malik" });
+    await recordInstalmentPayment(db, s.owner, { enrollmentId: paid.enrollmentId, number: 1 }, new Date("2027-02-15T12:00:00Z"));
+    await waiveInstalment(db, s.owner, waived.enrollmentId, 1, new Date("2027-01-31T12:00:00Z"));
+    expect(await plan(paid.enrollmentId)).toEqual([[1, "2027-01-10", "paid"], [2, "2027-03-15", "due"], [3, "2027-04-15", "due"]]);
+    expect(await plan(waived.enrollmentId)).toEqual([[1, "2027-01-10", "waived"], [2, "2027-02-28", "due"], [3, "2027-03-31", "due"]]);
+  });
+
   test("only the owner pauses", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);

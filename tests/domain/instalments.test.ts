@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { generateInstalments, instalmentStatus, InvalidPlanError } from "@/domain/instalments";
+import { dueFromFirstPayment, generateInstalments, instalmentStatus, instalmentView, InvalidPlanError } from "@/domain/instalments";
 
 describe("generateInstalments", () => {
   test("equal split puts the remainder on the last instalment", () => {
@@ -33,5 +33,17 @@ describe("instalmentStatus", () => {
   });
   test("paid stays paid", () => {
     expect(instalmentStatus({ status: "paid", dueDate: "2027-02-10" }, "2027-03-10")).toEqual({ state: "paid", daysOverdue: 0 });
+  });
+});
+
+describe("the schedule starts from the first payment", () => {
+  test("later instalments fall due a month apart from the first payment, clamped to month end", () => {
+    expect([1, 2, 3].map((n) => dueFromFirstPayment("2027-01-31", n))).toEqual(["2027-01-31", "2027-02-28", "2027-03-31"]);
+  });
+  test("before the first payment a later instalment reads as due from today and is never overdue", () => {
+    const later = { number: 2, status: "due" as const, dueDate: "2027-02-10" };
+    expect(instalmentView(later, false, "2027-02-15")).toEqual({ dueDate: "2027-03-15", state: "due", daysOverdue: 0 });
+    expect(instalmentView(later, true, "2027-02-15")).toEqual({ dueDate: "2027-02-10", state: "overdue", daysOverdue: 5 });
+    expect(instalmentView({ number: 1, status: "due", dueDate: "2027-01-10" }, false, "2027-02-15")).toEqual({ dueDate: "2027-01-10", state: "overdue", daysOverdue: 36 });
   });
 });

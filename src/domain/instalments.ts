@@ -53,3 +53,27 @@ export function instalmentStatus(
   const days = DateTime.fromISO(today, { zone: "UTC" }).diff(DateTime.fromISO(inst.dueDate, { zone: "UTC" }), "days").days;
   return days > 0 ? { state: "overdue", daysOverdue: Math.round(days) } : { state: "due", daysOverdue: 0 };
 }
+
+/**
+ * The schedule starts from the first payment: instalment n falls due n - 1 months after the day
+ * instalment 1 was paid (or waived), clamped to month end.
+ */
+export function dueFromFirstPayment(firstPaymentDay: string, number: number): string {
+  return addMonths(firstPaymentDay, number - 1);
+}
+
+/**
+ * How an instalment reads today. Until the first payment is made the later instalments have no
+ * real date yet: each reads as due on the day it would fall if the first were paid today, and is
+ * never overdue.
+ */
+export function instalmentView(
+  inst: { number: number; status: "due" | "paid" | "waived"; dueDate: string },
+  firstPaymentMade: boolean,
+  today: string,
+): { dueDate: string; state: InstalmentState; daysOverdue: number } {
+  if (!firstPaymentMade && inst.number > 1 && inst.status === "due") {
+    return { dueDate: dueFromFirstPayment(today, inst.number), state: "due", daysOverdue: 0 };
+  }
+  return { dueDate: inst.dueDate, ...instalmentStatus(inst, today) };
+}

@@ -41,6 +41,16 @@ describe("listStudents", () => {
     expect((await listStudents(db, s.owner, {}, days(6)))[0].needsAttention).toBe(false);
     expect((await listStudents(db, s.owner, {}, days(7)))[0].needsAttention).toBe(true);
   });
+  test("until the first payment, the owner sees later instalments dated from today, not overdue", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await confirmedEnrollment(db, s, NOW); // dated 10 Jan, 10 Feb, 10 Mar
+    const [row] = await listStudents(db, s.owner, {}, days(36)); // 15 Feb
+    expect(row.instalments!.map((i) => [i.number, i.dueDate, i.state, i.daysOverdue])).toEqual([
+      [1, "2027-01-10", "overdue", 36], [2, "2027-03-15", "due", 0], [3, "2027-04-15", "due", 0],
+    ]);
+  });
+
   test("filtering by course", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
