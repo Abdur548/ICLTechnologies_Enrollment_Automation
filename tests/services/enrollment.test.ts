@@ -54,7 +54,7 @@ describe("enrollStudent", () => {
     const s = await seedAcademy(db);
     const { actor, userId, studentId } = await signedUpStudent(db, s, NOW, { name: "Zara", email: "zara@example.com" });
     const result = await enrollStudent(db, actor, s.course.id, details, manual, NOW);
-    expect(result.enrolled).toBe(false);
+    expect(result).toMatchObject({ enrolled: false, courseName: s.course.name, academyName: s.academy.name });
 
     const [e] = await enrollmentsOf(db, studentId);
     expect(e).toMatchObject({ id: result.enrollmentId, state: "confirmed", courseId: s.course.id, academyId: s.academy.id, confirmedAt: NOW });

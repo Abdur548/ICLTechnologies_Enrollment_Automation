@@ -53,7 +53,7 @@ export async function enrollStudent(
   details: { name: string; dateOfBirth: string; phone: string },
   ctx: { ip: string; paymentMode: "demo" | "manual" },
   now: Date = new Date(),
-): Promise<{ enrollmentId: string; enrolled: boolean }> {
+): Promise<{ enrollmentId: string; enrolled: boolean; courseName: string; academyName: string }> {
   if (actor.role !== "student" || !actor.studentId || !actor.academyId) throw new ForbiddenError();
   if (ctx.paymentMode === "demo" && !demoPaymentsEnabled()) throw new ForbiddenError("Demo payments are switched off");
   const [account] = await db.select({ emailVerifiedAt: users.emailVerifiedAt }).from(users).where(eq(users.id, actor.userId));
@@ -73,6 +73,7 @@ export async function enrollStudent(
   if (!dateOfBirth) throw badBirthday();
   const plan = generateInstalments(course.paymentPlan, course.priceMinor, today);
   const studentId = actor.studentId;
+  const names = { courseName: course.name, academyName: academy.name };
 
   try {
     return await db.transaction(async (tx) => {
@@ -109,7 +110,7 @@ export async function enrollStudent(
         const { enrolledNow } = await recordInstalmentPayment(
           tx, "payment_service", { enrollmentId: enrollment.id, number: 1, externalRef: `demo:${enrollment.id}:1` }, now,
         );
-        return { enrollmentId: enrollment.id, enrolled: enrolledNow };
+        return { enrollmentId: enrollment.id, enrolled: enrolledNow, ...names };
       }
       await enqueue(tx, {
         key: `enr:${enrollment.id}:payment_request`,
@@ -123,7 +124,7 @@ export async function enrollStudent(
           dueDate: plan[0].dueDate, instalmentCount: plan.length, paymentUrl: null,
         },
       });
-      return { enrollmentId: enrollment.id, enrolled: false };
+      return { enrollmentId: enrollment.id, enrolled: false, ...names };
     });
   } catch (e) {
     if (isUniqueViolation(e, "enrollments_student_course_active")) throw alreadyEnrolled();

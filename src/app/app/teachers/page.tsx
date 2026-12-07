@@ -23,7 +23,7 @@ export default async function TeachersPage({ searchParams }: { searchParams: Sea
           <label>Name<input name="name" required /></label>
           <label>Email<input name="email" type="email" required /></label>
         </div>
-        <p className="muted">Teachers see and edit only the courses you assign them, and never see payments.</p>
+        <p className="muted">They get an email with a link to set their password. Teachers see and edit only the courses you assign them, and never see payments.</p>
         <button>Send invitation</button>
       </form>
     </>

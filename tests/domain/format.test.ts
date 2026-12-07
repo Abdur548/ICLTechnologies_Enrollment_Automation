@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput } from "@/domain/format";
+import {
+  countdownText, describePlan, formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput,
+} from "@/domain/format";
 
 describe("money", () => {
   test("parses typed amounts into minor units", () => {
@@ -57,5 +59,36 @@ describe("summariseSchedule", () => {
   });
   test("no classes", () => {
     expect(summariseSchedule([], "Europe/London")).toBe("");
+  });
+});
+
+describe("describePlan", () => {
+  const plan = (...amounts: number[]) => amounts.map((amountMinor, i) => ({ number: i + 1, amountMinor, dueDate: `2027-0${i + 1}-10` }));
+  test("one payment", () => {
+    expect(describePlan(plan(30000), "GBP")).toBe("£300.00 today");
+  });
+  test("equal monthly payments", () => {
+    expect(describePlan(plan(10000, 10000, 10000), "GBP")).toBe("£100.00 today, then £100.00 a month for 2 months");
+    expect(describePlan(plan(15000, 15000), "GBP")).toBe("£150.00 today, then £150.00 a month for 1 month");
+  });
+  test("a deposit, then monthly payments that differ by a penny", () => {
+    expect(describePlan(plan(5000, 8333, 8333, 8334), "GBP")).toBe("£50.00 today, then £83.33, £83.33 and £83.34 monthly");
+  });
+});
+
+describe("countdownText", () => {
+  const s = 1000, m = 60 * s, h = 60 * m, d = 24 * h;
+  test("days and hours when more than a day away", () => {
+    expect(countdownText(2 * d + 4 * h + 59 * m)).toBe("Starts in 2d 4h");
+  });
+  test("hours and minutes on the day", () => {
+    expect(countdownText(3 * h + 20 * m + 30 * s)).toBe("Starts in 3h 20m");
+  });
+  test("minutes and seconds in the last hour", () => {
+    expect(countdownText(12 * m + 5 * s)).toBe("Starts in 12m 05s");
+  });
+  test("happening now once it has started", () => {
+    expect(countdownText(0)).toBe("Happening now");
+    expect(countdownText(-5 * m)).toBe("Happening now");
   });
 });

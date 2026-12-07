@@ -19,6 +19,12 @@ export async function setSessionCookie(sessionToken: string): Promise<void> {
   });
 }
 
+/** The caller's IP address as the proxy reports it, for consent records. */
+export async function clientIp(): Promise<string> {
+  const h = await headers();
+  return h.get("x-forwarded-for")?.split(",")[0].trim() || h.get("x-real-ip") || "unknown";
+}
+
 export async function currentActor(): Promise<Actor | null> {
   const sid = (await cookies()).get(SESSION_COOKIE)?.value;
   return sid ? getActor(getDb(), sid) : null;

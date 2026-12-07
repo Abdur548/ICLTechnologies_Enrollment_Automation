@@ -9,6 +9,7 @@ export function StaffHeader({ actor, academyName }: { actor: Actor; academyName:
       <nav>
         <Link href="/app">Courses</Link>
         <Link href="/app/students">Students</Link>
+        {actor.role === "owner" && <Link href="/app/signups">Sign-ups</Link>}
         {actor.role === "owner" && <Link href="/app/teachers">Teachers</Link>}
         {actor.role === "owner" && <Link href="/app/settings">Settings</Link>}
       </nav>

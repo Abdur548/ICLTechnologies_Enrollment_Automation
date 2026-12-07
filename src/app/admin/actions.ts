@@ -1,7 +1,7 @@
 "use server";
 
 import { getDb } from "@/db/client";
-import { act, str } from "@/lib/actions";
+import { act, devLink, str, withParam } from "@/lib/actions";
 import { requireActor } from "@/lib/actor";
 import { createAcademy, setAcademyActive, updateAcademySettings } from "@/services/academies";
 
@@ -13,7 +13,7 @@ export async function createAcademyAction(fd: FormData) {
   const country = str(fd, "country") as keyof typeof CURRENCY;
   await act("/admin", async () => {
     if (!(country in CURRENCY)) throw new Error("Unknown country");
-    await createAcademy(getDb(), actor, {
+    return createAcademy(getDb(), actor, {
       name: str(fd, "name"),
       slug: str(fd, "slug"),
       country,
@@ -22,7 +22,8 @@ export async function createAcademyAction(fd: FormData) {
       ownerName: str(fd, "ownerName"),
       ownerEmail: str(fd, "ownerEmail"),
     });
-  }, "/admin?ok=Academy created. The owner can now sign in with their email.");
+  }, ({ setPasswordUrl }) =>
+    withParam("/admin", "ok", `Academy created. The owner has been emailed a link to set their password.${devLink("Set-password link (dev)", setPasswordUrl)}`));
 }
 
 export async function setActiveAction(academyId: string, active: boolean) {

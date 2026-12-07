@@ -49,8 +49,9 @@ function clockTime(minutesIntoDay: number): string {
   return `${hour % 12 || 12}${minute ? `:${String(minute).padStart(2, "0")}` : ""}${hour < 12 ? "am" : "pm"}`;
 }
 
-/** ["Mon", "Wed", "Fri"] → "Mon, Wed & Fri". */
-const listOf = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} & ${items[items.length - 1]}`);
+/** ["Mon", "Wed", "Fri"] → "Mon, Wed & Fri" (or "… and …" with joiner "and"). */
+const listOf = (items: string[], joiner = "&") =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${joiner} ${items[items.length - 1]}`;
 
 /**
  * A course's weekly pattern in the academy's time, from its class start times: "Tue & Thu, 7pm",
@@ -69,3 +70,15 @@ export function summariseSchedule(starts: Date[], timeZone: string): string {
   }
   return sorted.map((s) => `${DAY_NAMES[s.day - 1]} ${clockTime(s.minutes)}`).join(", ");
 }
+
+/** How a plan is paid, for the enrollment page: "£100.00 today, then £100.00 a month for 2 months". */
+export function describePlan(plan: { amountMinor: number }[], currency: string): string {
+  const [first, ...later] = plan.map((p) => formatMoney(p.amountMinor, currency));
+  if (later.length === 0) return `${first} today`;
+  if (later.every((amount) => amount === later[0])) {
+    return `${first} today, then ${later[0]} a month for ${later.length} month${later.length === 1 ? "" : "s"}`;
+  }
+  return `${first} today, then ${listOf(later, "and")} monthly`;
+}
+
+export { countdownText } from "./countdown";

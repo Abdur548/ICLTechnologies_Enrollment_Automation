@@ -1,6 +1,6 @@
 "use server";
 
-import { act, optStr, str } from "@/lib/actions";
+import { act, devLink, optStr, str, withParam } from "@/lib/actions";
 import { requireStaff } from "@/lib/staff";
 import { localInputToUtc, parseMinutesList, parseMoney } from "@/domain/format";
 import type { PaymentPlan } from "@/domain/instalments";
@@ -131,7 +131,8 @@ export async function saveSettingsAction(fd: FormData) {
 
 export async function inviteTeacherAction(fd: FormData) {
   const { actor, db } = await requireStaff();
-  await act("/app/teachers", () => inviteTeacher(db, actor, { name: str(fd, "name"), email: str(fd, "email") }), "/app/teachers?ok=Invitation sent");
+  await act("/app/teachers", () => inviteTeacher(db, actor, { name: str(fd, "name"), email: str(fd, "email") }), ({ setPasswordUrl }) =>
+    withParam("/app/teachers", "ok", `Invitation sent. They have been emailed a link to set their password.${devLink("Set-password link (dev)", setPasswordUrl)}`));
 }
 
 

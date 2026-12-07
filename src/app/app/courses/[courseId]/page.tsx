@@ -6,6 +6,7 @@ import { orNotFound } from "@/lib/actor";
 import { requireStaff } from "@/lib/staff";
 import { getCourse, listStaff } from "@/services/courses";
 import { listSchedule } from "@/services/schedule";
+import { courseRoster } from "@/services/students";
 import {
   addAssignmentAction, addSeriesAction, addSessionAction, cancelSessionAction, moveSessionAction, updateCourseAction, updateReminderSettingsAction,
 } from "../../actions";
@@ -20,6 +21,7 @@ export default async function CoursePage({ params, searchParams }: { params: Pro
   const [{ sessions, assignments }, staff] = await Promise.all([orNotFound(listSchedule(db, actor, courseId)), listStaff(db, actor)]);
   const isOwner = actor.role === "owner";
   const canEdit = isOwner || course.teaches;
+  const roster = canEdit ? await courseRoster(db, actor, courseId) : null;
   const tz = academy.timeZone;
   const now = new Date();
   const reminders = course.reminderSettings ?? DEFAULT_REMINDERS;
@@ -93,6 +95,27 @@ export default async function CoursePage({ params, searchParams }: { params: Pro
             <button>Add class</button>
           </form>
         </div>
+      )}
+
+      {roster && (
+        <>
+          <h2>Students</h2>
+          <table>
+            <thead><tr><th>Name</th><th>Age</th><th>Email</th><th>WhatsApp</th><th>Enrolled</th></tr></thead>
+            <tbody>
+              {roster.map((r) => (
+                <tr key={r.studentName + r.enrolledAt.toISOString()}>
+                  <td>{r.studentName}{r.paused && <> <span className="badge bad">Paused</span></>}</td>
+                  <td>{r.age ?? <span className="muted">Not given</span>}</td>
+                  <td>{r.email ?? <span className="muted">Not given</span>}</td>
+                  <td>{r.phone ?? <span className="muted">Not given</span>}</td>
+                  <td>{formatDateTime(r.enrolledAt, tz)}</td>
+                </tr>
+              ))}
+              {roster.length === 0 && <tr><td colSpan={5} className="muted">No students enrolled yet.</td></tr>}
+            </tbody>
+          </table>
+        </>
       )}
 
       <h2>Assignment due dates</h2>

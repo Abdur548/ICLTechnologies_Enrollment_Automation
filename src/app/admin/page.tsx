@@ -19,13 +19,16 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
         <h1>Academies</h1>
         <Notice error={sp.error} ok={sp.ok} />
         <table>
-          <thead><tr><th>Name</th><th>Code</th><th>Country</th><th>Status</th><th>WhatsApp</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Code</th><th>Country</th><th>Sign-ups</th><th>Enrolled</th><th>Courses</th><th>Status</th><th>WhatsApp</th><th /></tr></thead>
           <tbody>
             {academies.map((a) => (
               <tr key={a.id}>
                 <td>{a.name}</td>
                 <td><code>{a.slug}</code></td>
                 <td>{a.country} · {a.currency} · {a.timeZone}</td>
+                <td>{a.signups}</td>
+                <td>{a.enrolled}</td>
+                <td>{a.activeCourses}</td>
                 <td>{a.active ? <span className="badge ok">On</span> : <span className="badge bad">Off</span>}</td>
                 <td>
                   <form action={setWhatsAppAction.bind(null, a.id, !a.whatsappEnabled)} className="inline">
@@ -40,7 +43,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
                 </td>
               </tr>
             ))}
-            {academies.length === 0 && <tr><td colSpan={6} className="muted">No academies yet.</td></tr>}
+            {academies.length === 0 && <tr><td colSpan={9} className="muted">No academies yet.</td></tr>}
           </tbody>
         </table>
 

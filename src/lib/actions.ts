@@ -21,20 +21,24 @@ export const withParam = (path: string, key: string, value: string) =>
 
 /**
  * Run a form's work. On a known error, go back to `path` with ?error=…; otherwise refresh `path`
- * and go to `next` (default: back to `path`).
+ * and go to `next` (default: back to `path`), which may be built from the work's result.
  */
-export async function act(path: string, work: () => Promise<unknown>, next?: string): Promise<never> {
+export async function act<T>(path: string, work: () => Promise<T>, next?: string | ((result: T) => string)): Promise<never> {
   let error: string | null = null;
+  let result: T | undefined;
   try {
-    await work();
+    result = await work();
   } catch (e) {
     error = messageFor(e);
     if (error === null) throw e;
   }
   if (error) redirect(withParam(path, "error", error));
   revalidatePath(path);
-  redirect(next ?? path);
+  redirect(typeof next === "function" ? next(result as T) : (next ?? path));
 }
+
+/** Outside production no email is sent, so a success message also shows the link that would have been emailed. */
+export const devLink = (label: string, url: string) => (process.env.NODE_ENV === "production" ? "" : ` ${label}: ${url}`);
 
 export const str = (fd: FormData, name: string) => String(fd.get(name) ?? "").trim();
 export const optStr = (fd: FormData, name: string) => str(fd, name) || null;
