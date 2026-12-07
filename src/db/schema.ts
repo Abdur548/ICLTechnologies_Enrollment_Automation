@@ -48,9 +48,14 @@ export const users = pgTable(
     name: text("name").notNull(),
     email: text("email"),
     studentId: uuid("student_id").references(() => students.id),
+    passwordHash: text("password_hash"),
+    emailVerifiedAt: ts("email_verified_at"),
+    failedLogins: integer("failed_logins").notNull().default(0),
+    lockedUntil: ts("locked_until"),
     createdAt: createdAt(),
   },
-  (t) => [unique("users_academy_email").on(t.academyId, t.email)],
+  // One account per email across the whole app (emails are stored lower-cased).
+  (t) => [unique("users_email").on(t.email)],
 );
 
 export const courses = pgTable("courses", {
@@ -180,9 +185,13 @@ export const messageLog = pgTable(
   (t) => [unique("message_log_key_channel").on(t.key, t.channel)],
 );
 
+export type LinkPurpose = "verify_email" | "set_password" | "password_reset" | "login";
+
+/** One-time links (confirm email, set or reset a password). Only the token's hash is stored. */
 export const loginTokens = pgTable("login_tokens", {
   id: id(),
   userId: uuid("user_id").notNull().references(() => users.id),
+  purpose: text("purpose").$type<LinkPurpose>().notNull().default("login"),
   tokenHash: text("token_hash").notNull().unique(),
   expiresAt: ts("expires_at").notNull(),
   usedAt: ts("used_at"),
