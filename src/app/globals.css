@@ -7,7 +7,7 @@
 body { margin: 0; line-height: 1.5; }
 a { color: var(--accent); }
 header.top { display: flex; gap: 20px; align-items: center; padding: 12px 24px; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-header.top .brand { font-weight: 700; margin-right: auto; }
+header.top .brand { font-weight: 700; margin-right: auto; color: var(--ink); text-decoration: none; }
 header.top nav { display: flex; gap: 16px; flex-wrap: wrap; }
 main { max-width: 1040px; margin: 0 auto; padding: 24px; }
 main.narrow { max-width: 560px; }
