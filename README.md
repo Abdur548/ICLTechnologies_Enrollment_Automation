@@ -19,6 +19,8 @@ There are no parent or guardian accounts, and no guardian details are kept: ever
 
 Requires Node 24 and PostgreSQL.
 
+Start from an empty database. Student accounts (migrations 0002 to 0004) have no upgrade path from a database made by an earlier build of this app.
+
 ```bash
 npm install
 cp .env.example .env        # then fill it in
