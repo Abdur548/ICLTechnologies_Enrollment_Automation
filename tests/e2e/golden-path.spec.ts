@@ -1,16 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
-const iso = (d: Date) => d.toISOString().slice(0, 10);
-const today = new Date();
-const plusDays = (n: number) => new Date(today.getTime() + n * 86_400_000);
-
-async function signIn(page: Page, academy: string, email: string) {
+/** The demo accounts (scripts/demo-data.ts) all use pass123. */
+async function signIn(page: Page, email: string, password = "pass123") {
   await page.goto("/login");
-  await page.getByLabel("Academy code").fill(academy);
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Email me a sign-in link" }).click();
-  await page.getByRole("link", { name: "Sign-in link" }).first().click();
-  await page.getByRole("button", { name: "Continue to your account" }).click();
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
 }
 
 async function signOut(page: Page) {
@@ -18,75 +13,57 @@ async function signOut(page: Page) {
   await expect(page).toHaveURL(/\/login/);
 }
 
-test("an academy goes from setup to a student seeing their next class", async ({ page, request }) => {
-  // 1. ICL admin creates the academy.
-  await signIn(page, "", "admin@icl.test");
-  await expect(page.getByRole("heading", { name: "Academies" })).toBeVisible();
-  await page.getByLabel("Academy name").fill("Bright Tutors");
-  await page.getByLabel("Code (used in links)").fill("bright");
-  await page.getByLabel("Owner name").fill("Olivia Owner");
-  await page.getByLabel("Owner email").fill("owner@bright.test");
-  await page.getByRole("button", { name: "Create academy" }).click();
-  await expect(page.getByText("Academy created")).toBeVisible();
+test("a student signs up, enrolls with the demo payment, and appears on the teacher's, owner's and admin's sides", async ({ page }) => {
+  // 1. Zara signs up on the academy's page and confirms her email (locally the link is shown on screen).
+  await page.goto("/join/demo");
+  await expect(page.getByRole("heading", { name: "Join ICL Demo Academy" })).toBeVisible();
+  await page.getByLabel("Full name").fill("Zara Ahmed");
+  await page.getByLabel("Email").fill("zara@example.com");
+  await page.getByLabel("WhatsApp number").fill("07911 123456");
+  await page.getByLabel("Password").fill("password123");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page.getByRole("heading", { name: "Hello, Zara" })).toBeVisible();
+  await expect(page.getByText("Confirm your email to enroll")).toBeVisible();
+  await page.getByRole("link", { name: "Confirm email (dev link)" }).click();
+  await page.getByRole("button", { name: "Confirm my email" }).click();
+  await expect(page.getByText("Email confirmed")).toBeVisible();
+  await expect(page.getByText("Confirm your email to enroll")).toHaveCount(0);
+
+  // 2. She enrolls in O Level Chemistry and pays the first of three instalments with the demo payment.
+  await page.getByRole("link", { name: "Enroll in O Level Chemistry" }).click();
+  await expect(page.getByRole("heading", { name: "Enroll in O Level Chemistry" })).toBeVisible();
+  await page.getByLabel("Date of birth").fill("2010-05-01");
+  await page.getByLabel("I agree to ICL Demo Academy's terms").check();
+  await page.getByLabel("I agree to my details being used to send me class and payment messages").check();
+  await page.getByRole("button", { name: "Pay £100.00 and enroll (demo — no card needed)" }).click();
+  await expect(page.getByText("You're enrolled in O Level Chemistry")).toBeVisible();
+  const hero = page.locator(".hero");
+  await expect(hero.getByRole("heading", { name: "Coming up" })).toBeVisible();
+  await expect(hero.getByRole("link", { name: "Join" })).toHaveAttribute("href", "https://meet.google.com/demo-chem");
+  await expect(hero.getByRole("timer")).toContainText(/Starts in|Happening now/);
+  await expect(page.locator(".payments").getByText("Paid", { exact: true })).toBeVisible();
   await signOut(page);
 
-  // 2. The owner sets up a course, paid in 3 instalments, with repeating Tue/Thu classes.
-  await signIn(page, "bright", "owner@bright.test");
-  await page.getByRole("link", { name: "+ New course" }).click();
-  await page.getByLabel("Course name").fill("GCSE Maths");
-  await page.getByLabel(/Total price/).fill("300");
-  await page.getByLabel("Starts", { exact: true }).fill(iso(today));
-  await page.getByLabel("Ends", { exact: true }).fill(iso(plusDays(90)));
-  await page.getByLabel("Number of monthly payments").fill("3");
-  await page.getByLabel(/Olivia Owner/).check();
-  await page.getByRole("button", { name: "Create course" }).click();
-  await expect(page.getByText("Course created")).toBeVisible();
+  // 3. Hadi, who teaches the course, sees her on the course's student list.
+  await signIn(page, "hadi@gmail.com");
   await page.getByRole("link", { name: "Open" }).click();
-  await page.getByLabel("Tue", { exact: true }).check();
-  await page.getByLabel("Thu", { exact: true }).check();
-  await page.getByLabel("Time", { exact: true }).fill("19:00");
-  await page.getByLabel("From", { exact: true }).fill(iso(today));
-  await page.getByLabel("To", { exact: true }).fill(iso(plusDays(30)));
-  await page.getByLabel("Joining link (Zoom, Meet…)").fill("https://meet.example.com/gcse");
-  await page.getByRole("button", { name: "Add classes" }).click();
-  await expect(page.getByText("Classes added")).toBeVisible();
-
-  // 3. A lead is added, and the details-form link goes out through the outbox.
-  await page.getByRole("link", { name: "Leads" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Sara Khan");
-  await page.getByLabel("Email", { exact: true }).fill("sara@example.com");
-  await page.getByRole("button", { name: "Add lead" }).click();
-  await expect(page.getByText("Lead added")).toBeVisible();
-  // Jobs become readable after a short hold-back, so wait for it.
-  let formUrl = "";
-  await expect.poll(async () => {
-    const outbox = await (await request.get("/api/n8n/outbox", { headers: { "x-icl-key": "e2e-n8n-key" } })).json();
-    formUrl = outbox.jobs.find((j: { job: { kind: string } }) => j.job.kind === "details_link")?.job.data.formUrl ?? "";
-    return formUrl;
-  }, { timeout: 30_000, intervals: [1_000] }).not.toBe("");
-
-  // 4. The parent fills in a 12-year-old's details and confirms with consent.
-  await page.goto(new URL(formUrl).pathname);
-  await page.getByLabel("Course").selectOption({ index: 1 });
-  await page.getByLabel("Full name").fill("Ali Khan");
-  await page.getByLabel("Date of birth").fill("2015-04-01");
-  await page.getByLabel("Relationship").first().fill("mother");
-  await page.getByRole("button", { name: "Continue" }).click();
-  await expect(page.getByRole("heading", { name: "Check and confirm" })).toBeVisible();
-  await page.getByRole("checkbox").check();
-  await page.getByLabel("Your full name").fill("Sara Khan");
-  await page.getByRole("button", { name: "Confirm enrollment" }).click();
-  await expect(page.getByText("place is confirmed")).toBeVisible();
-
-  // 5. The owner marks the first instalment as paid, which enrolls Ali.
-  await page.goto("/app/students");
-  await page.getByRole("button", { name: "Mark as paid" }).first().click();
-  await expect(page.getByText("Instalment 1 marked as paid")).toBeVisible();
-  await expect(page.getByRole("cell", { name: "Enrolled" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Students" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Zara Ahmed" })).toBeVisible();
   await signOut(page);
 
-  // 6. Ali signs in with his mother's email and sees his next class with a join link.
-  await signIn(page, "bright", "sara@example.com");
-  await expect(page.getByRole("heading", { name: "Hello, Ali" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Join" }).first()).toHaveAttribute("href", "https://meet.example.com/gcse");
+  // 4. The owner: the sign-up who hasn't enrolled is listed; Zara is enrolled, not a waiting sign-up.
+  await signIn(page, "nizami@gmail.com");
+  await page.getByRole("link", { name: "Sign-ups" }).click();
+  await expect(page.getByRole("heading", { name: "Sign-ups" })).toBeVisible();
+  await expect(page.getByRole("row", { name: /sma@gmail\.com/ })).toContainText("Not enrolled yet");
+  await expect(page.getByRole("row", { name: /Zara Ahmed/ })).toHaveCount(0);
+  await page.getByRole("link", { name: "Students" }).click();
+  await expect(page.getByRole("row", { name: /Zara Ahmed/ })).toContainText("Enrolled");
+  await signOut(page);
+
+  // 5. The ICL admin sees the academy's numbers: 2 sign-ups, 1 enrolled.
+  await signIn(page, "tabish@gmail.com");
+  const academy = page.getByRole("row", { name: /ICL Demo Academy/ });
+  await expect(academy.getByRole("cell").nth(3)).toHaveText("2");
+  await expect(academy.getByRole("cell").nth(4)).toHaveText("1");
 });
