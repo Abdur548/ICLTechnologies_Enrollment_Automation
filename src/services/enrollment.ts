@@ -84,7 +84,6 @@ export async function enrollStudent(
         .insert(enrollments)
         .values({
           academyId: academy.id, courseId: course.id, studentId, state: "confirmed", confirmedAt: now,
-          source: "public_link", leadName: name, // lead columns, dropped with the lead tools
         })
         .returning({ id: enrollments.id });
       await tx.insert(consents).values({

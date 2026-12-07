@@ -10,7 +10,7 @@ const student: Actor = { userId: "u-student", role: "student", academyId: A, stu
 const otherOwner: Actor = { userId: "u-other", role: "owner", academyId: B, studentId: null };
 
 const actions: Action[] = [
-  "academy.manage", "course.write", "course.read", "teacher.invite", "lead.create",
+  "academy.manage", "course.write", "course.read", "teacher.invite",
   "student.read", "payments.view", "payments.mark", "student.pause", "academy.settings",
 ];
 
@@ -31,14 +31,14 @@ describe("can", () => {
     expect(can(student, action, assigned)).toBe(false);
   });
   const teacherAssigned: Record<Action, boolean> = {
-    "academy.manage": false, "course.write": true, "course.read": true, "teacher.invite": false, "lead.create": true,
+    "academy.manage": false, "course.write": true, "course.read": true, "teacher.invite": false,
     "student.read": true, "payments.view": false, "payments.mark": false, "student.pause": false, "academy.settings": false,
   };
   test.each(actions)("teacher on their own course: %s", (action) => {
     expect(can(teacher, action, assigned)).toBe(teacherAssigned[action]);
   });
   test.each(actions)("teacher on a course they don't teach: %s", (action) => {
-    expect(can(teacher, action, notAssigned)).toBe(action === "course.read" || action === "lead.create");
+    expect(can(teacher, action, notAssigned)).toBe(action === "course.read");
   });
   test("teacher with no course context cannot write or read students", () => {
     expect(can(teacher, "course.write", { academyId: A })).toBe(false);

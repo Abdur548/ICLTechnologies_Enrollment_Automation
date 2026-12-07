@@ -12,7 +12,6 @@ export type Action =
   | "course.write"
   | "course.read"
   | "teacher.invite"
-  | "lead.create"
   | "student.read"
   | "payments.view"
   | "payments.mark"
@@ -28,7 +27,7 @@ export function can(actor: Actor, action: Action, ctx: PermissionContext): boole
     case "owner":
       return action !== "academy.manage";
     case "teacher": {
-      if (action === "course.read" || action === "lead.create") return true;
+      if (action === "course.read") return true;
       const teachesIt = ctx.courseTeacherIds?.includes(actor.userId) ?? false;
       return (action === "course.write" || action === "student.read") && teachesIt;
     }

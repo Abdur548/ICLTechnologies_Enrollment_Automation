@@ -1,14 +1,12 @@
 import { describe, expect, test } from "vitest";
-import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy, type Seed } from "../helpers/fixtures";
-import { confirmedEnrollment, tokenOf } from "../helpers/flows";
+import { confirmedEnrollment, signedUpStudent } from "../helpers/flows";
 import { dueReminderJobs, recordSent } from "@/services/reminders";
 import { recordInstalmentPayment, setPaused } from "@/services/payments";
 import { addAssignment, addSession, cancelSession, moveSession } from "@/services/schedule";
 import { setAcademyActive } from "@/services/academies";
-import { createLead, submitDetails } from "@/services/leads";
-import { enrollments } from "@/db/schema";
+import { enrollStudent } from "@/services/enrollment";
 import type { Db } from "@/db/client";
 
 const NOW = new Date("2027-01-10T10:00:00Z");
@@ -97,18 +95,19 @@ describe("dueReminderJobs", () => {
     const jobs = (await dueReminderJobs(db, at("2027-01-17T09:05:00Z"))).filter((j) => j.academyId === s.academy.id);
     expect(jobs.map((j) => [j.kind, j.to.map((r) => r.role)])).toEqual([["owner_overdue", ["owner"]]]);
   });
-  test("leads are nudged until they send their details", async () => {
+  test("a student who signed up but never enrolled is nudged at 2 and 5 days, until they enroll", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    const { enrollmentId, formUrl } = await createLead(db, s.owner, s.academy.id, { name: "Lena", email: "lena@x.com" }, "manual", NOW);
-    await db.update(enrollments).set({ createdAt: NOW }).where(eq(enrollments.id, enrollmentId));
-    const nudges = (await dueReminderJobs(db, at("2027-01-12T09:05:00Z"))).filter((j) => j.academyId === s.academy.id);
-    expect(nudges.map((j) => [j.key, j.to[0].email])).toEqual([[`lead:${enrollmentId}:nudge2d`, "lena@x.com"]]);
-    expect(String(nudges[0].data.formUrl)).toContain("/f/");
-    await submitDetails(db, tokenOf(formUrl), {
-      courseId: s.course.id, filledBy: "guardian", student: { name: "Kid", dateOfBirth: "2015-01-01" },
-      guardians: [{ name: "Lena", email: "lena@x.com", relationship: "mother" }],
-    }, NOW);
+    const { actor, userId } = await signedUpStudent(db, s, NOW, { email: "zara@example.com" });
+    const nudges = async (now: Date) => (await dueReminderJobs(db, now)).filter((j) => j.academyId === s.academy.id);
+    const first = await nudges(at("2027-01-12T09:05:00Z"));
+    expect(first.map((j) => [j.key, j.kind, j.sendAt, j.to.map((r) => r.email)])).toEqual([
+      [`signup:${userId}:nudge2d`, "enroll_nudge", "2027-01-12T09:00:00.000Z", ["zara@example.com"]],
+    ]);
+    expect(first[0].data).toMatchObject({ studentName: "Zara Ahmed", academyName: "Bright Tutors" });
+    expect(String(first[0].data.dashboardUrl)).toMatch(/\/me$/);
+    expect((await nudges(at("2027-01-15T09:05:00Z"))).map((j) => j.key)).toEqual([`signup:${userId}:nudge5d`]);
+    await enrollStudent(db, actor, s.course.id, { name: "Zara Ahmed", dateOfBirth: "2000-04-01", phone: "07912 345678" }, { ip: "127.0.0.1", paymentMode: "manual" }, NOW);
     expect(await keys(db, at("2027-01-15T09:05:00Z"), s.academy.id)).toEqual([]);
   });
   test("the owner's weekly summary goes out on Monday morning", async () => {
@@ -117,6 +116,6 @@ describe("dueReminderJobs", () => {
     await enrolled(db, s);
     const jobs = (await dueReminderJobs(db, at("2027-01-11T09:05:00Z"))).filter((j) => j.academyId === s.academy.id && j.kind === "owner_weekly");
     expect(jobs.map((j) => j.key)).toEqual([`weekly:${s.academy.id}:2027-W02`]);
-    expect(jobs[0].data).toMatchObject({ newlyEnrolled: 1 });
+    expect(jobs[0].data).toMatchObject({ newSignups: 1, newlyEnrolled: 1 });
   });
 });

@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { Notice, one, type SearchParams } from "@/components/Notice";
 import { formatDate, formatMoney } from "@/domain/format";
 import { requireStaff } from "@/lib/staff";
@@ -68,7 +67,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Sea
               )}
             </tr>
           ))}
-          {rows.length === 0 && <tr><td colSpan={5} className="muted">No students here yet. New sign-ups start on the <Link href="/app/leads">Leads</Link> page.</td></tr>}
+          {rows.length === 0 && <tr><td colSpan={5} className="muted">No students here yet. Students appear here once they enroll from their account.</td></tr>}
         </tbody>
       </table>
       {isOwner && <p className="muted">Pausing hides class links and stops class reminders until you resume. Payment reminders continue.</p>}

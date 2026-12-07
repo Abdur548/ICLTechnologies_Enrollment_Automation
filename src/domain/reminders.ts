@@ -37,7 +37,8 @@ export function weeklySummaryAt(weekOf: Date, timeZone: string): { isoWeek: stri
   return { isoWeek: monday.toFormat("kkkk-'W'WW"), sendAt: monday.set(NINE).toJSDate() };
 }
 
-export function leadNudgeTimes(createdAt: Date, timeZone: string): Timed<"nudge2d" | "nudge5d">[] {
+/** "Finish enrolling" nudges for a student who signed up but has not enrolled: 09:00 local, 2 and 5 days later. */
+export function signupNudgeTimes(createdAt: Date, timeZone: string): Timed<"nudge2d" | "nudge5d">[] {
   const day = DateTime.fromJSDate(createdAt, { zone: timeZone }).toISODate()!;
   return ([["nudge2d", 2], ["nudge5d", 5]] as const).map(([code, days]) => ({ code, sendAt: localDayAt(day, timeZone, NINE, days) }));
 }

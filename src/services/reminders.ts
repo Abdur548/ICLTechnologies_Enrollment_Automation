@@ -1,16 +1,16 @@
-import { and, count, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, count, eq, gte, inArray, isNull, lte } from "drizzle-orm";
 import { DateTime } from "luxon";
 import type { Db } from "@/db/client";
 import {
-  academies, assignments, classSessions, courses, enrollments, guardians, instalments, messageLog, students, users,
+  academies, assignments, classSessions, courses, enrollments, instalments, messageLog, students, users,
 } from "@/db/schema";
 import { channelsFor, recipientsFor, type MessageJob, type MessageKind, type Recipient } from "@/domain/messages";
 import { todayIn } from "@/domain/people";
 import {
-  assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, leadNudgeTimes, weeklySummaryAt,
+  assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt,
 } from "@/domain/reminders";
 import { DEFAULT_REMINDERS } from "@/domain/settings";
-import { formToken, formUrl } from "./tokens";
+import { appUrl } from "./tokens";
 
 /** How far ahead to look for classes and deadlines; reminder offsets longer than this are not sent. */
 const HORIZON_MS = 31 * 86_400_000;
@@ -49,21 +49,13 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
   const owners = (await db.select().from(users).where(and(eq(users.academyId, academy.id), eq(users.role, "owner"))))
     .map((o): Recipient => ({ name: o.name, role: "owner", email: o.email, phone: null }));
 
-  // Students with instalments or enrollments, and their guardians.
+  // Students with live enrollments.
   const active = await db
     .select({ enrollment: enrollments, student: students })
     .from(enrollments)
     .innerJoin(students, eq(students.id, enrollments.studentId))
     .where(and(eq(enrollments.academyId, academy.id), inArray(enrollments.state, ["confirmed", "paid", "enrolled"])));
-  const studentIds = [...new Set(active.map((a) => a.student.id))];
-  const family = studentIds.length ? await db.select().from(guardians).where(inArray(guardians.studentId, studentIds)) : [];
-  const recipients = (kind: MessageKind, student: Student) =>
-    recipientsFor(kind, {
-      student,
-      guardians: family.filter((g) => g.studentId === student.id).map((g) => ({ name: g.name, role: "guardian" as const, email: g.email, phone: g.phone })),
-      classRemindersTo: academy.classRemindersTo,
-      today,
-    });
+  const recipients = (kind: MessageKind, student: Student) => recipientsFor(kind, student);
   const enrolled = active.filter((a) => a.enrollment.state === "enrolled");
   const horizon = new Date(now.getTime() + HORIZON_MS);
 
@@ -137,18 +129,21 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     }
   }
 
-  // Leads who haven't sent their details yet.
-  const leads = await db
-    .select()
-    .from(enrollments)
-    .where(and(eq(enrollments.academyId, academy.id), eq(enrollments.state, "lead"), gte(enrollments.createdAt, new Date(from.getTime() - 6 * 86_400_000))));
-  for (const lead of leads) {
-    if (!lead.formTokenExpiresAt || lead.formTokenExpiresAt <= now) continue;
-    for (const t of leadNudgeTimes(lead.createdAt, academy.timeZone)) {
+  // Students who signed up in the last week but have no enrollment at all.
+  const signups = await db
+    .select({ user: users, student: students })
+    .from(users)
+    .innerJoin(students, eq(students.id, users.studentId))
+    .leftJoin(enrollments, eq(enrollments.studentId, users.studentId))
+    .where(and(
+      eq(users.academyId, academy.id), eq(users.role, "student"), isNull(enrollments.id),
+      gte(users.createdAt, new Date(from.getTime() - 6 * 86_400_000)),
+    ));
+  for (const { user, student } of signups) {
+    for (const t of signupNudgeTimes(user.createdAt, academy.timeZone)) {
       if (!inWindow(t.sendAt)) continue;
-      jobs.push(job(`lead:${lead.id}:${t.code}`, "details_link", t.sendAt,
-        [{ name: lead.leadName, role: "lead", email: lead.leadEmail, phone: lead.leadPhone }],
-        { formUrl: formUrl(formToken(lead.id, lead.formTokenVersion).token), academyName: academy.name, leadName: lead.leadName }));
+      jobs.push(job(`signup:${user.id}:${t.code}`, "enroll_nudge", t.sendAt, recipients("enroll_nudge", student),
+        { studentName: student.name, academyName: academy.name, dashboardUrl: appUrl("/me") }));
     }
   }
 
@@ -157,8 +152,8 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
   if (inWindow(weekly.sendAt) && owners.length) {
     const weekAgo = new Date(weekly.sendAt.getTime() - 7 * 86_400_000);
     const nextWeek = new Date(weekly.sendAt.getTime() + 7 * 86_400_000);
-    const [[newLeads], [newlyEnrolled], [sessionsNext7Days]] = await Promise.all([
-      db.select({ n: count() }).from(enrollments).where(and(eq(enrollments.academyId, academy.id), gte(enrollments.createdAt, weekAgo), lte(enrollments.createdAt, weekly.sendAt))),
+    const [[newSignups], [newlyEnrolled], [sessionsNext7Days]] = await Promise.all([
+      db.select({ n: count() }).from(users).where(and(eq(users.academyId, academy.id), eq(users.role, "student"), gte(users.createdAt, weekAgo), lte(users.createdAt, weekly.sendAt))),
       db.select({ n: count() }).from(enrollments).where(and(eq(enrollments.academyId, academy.id), gte(enrollments.enrolledAt, weekAgo), lte(enrollments.enrolledAt, weekly.sendAt))),
       db.select({ n: count() }).from(classSessions).where(and(eq(classSessions.academyId, academy.id), eq(classSessions.cancelled, false), gte(classSessions.startsAt, weekly.sendAt), lte(classSessions.startsAt, nextWeek))),
     ]);
@@ -168,7 +163,7 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
       .innerJoin(enrollments, eq(enrollments.id, instalments.enrollmentId))
       .where(and(eq(instalments.academyId, academy.id), eq(instalments.status, "due"), lte(instalments.dueDate, DateTime.fromISO(today).minus({ days: 1 }).toISODate()!)));
     jobs.push(job(`weekly:${academy.id}:${weekly.isoWeek}`, "owner_weekly", weekly.sendAt, owners, {
-      academyName: academy.name, newLeads: newLeads.n, newlyEnrolled: newlyEnrolled.n, overdueInstalments: overdue.n, sessionsNext7Days: sessionsNext7Days.n,
+      academyName: academy.name, newSignups: newSignups.n, newlyEnrolled: newlyEnrolled.n, overdueInstalments: overdue.n, sessionsNext7Days: sessionsNext7Days.n,
     }));
   }
 

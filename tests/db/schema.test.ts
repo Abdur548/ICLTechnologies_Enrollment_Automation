@@ -19,7 +19,7 @@ describe("schema", () => {
     const s = await seedAcademy(db);
     const [e] = await db
       .insert(enrollments)
-      .values({ academyId: s.academy.id, courseId: s.course.id, state: "confirmed", source: "manual", leadName: "Ali" })
+      .values({ academyId: s.academy.id, courseId: s.course.id, state: "confirmed" })
       .returning();
     const row = { academyId: s.academy.id, enrollmentId: e.id, number: 1, amountMinor: 100, dueDate: "2027-01-10", status: "due" as const };
     await db.insert(instalments).values(row);

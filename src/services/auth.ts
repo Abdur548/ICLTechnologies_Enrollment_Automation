@@ -110,10 +110,10 @@ export async function signUpStudent(
     return await db.transaction(async (tx) => {
       const [taken] = await tx.select({ id: users.id }).from(users).where(eq(users.email, email));
       if (taken) throw emailTaken();
-      const [student] = await tx.insert(students).values({ academyId: academy.id, name, email, phone }).returning({ id: students.id });
+      const [student] = await tx.insert(students).values({ academyId: academy.id, name, email, phone, createdAt: now }).returning({ id: students.id });
       const [user] = await tx
         .insert(users)
-        .values({ academyId: academy.id, role: "student", name, email, studentId: student.id, passwordHash })
+        .values({ academyId: academy.id, role: "student", name, email, studentId: student.id, passwordHash, createdAt: now })
         .returning({ id: users.id });
       const link = await issueLink(tx, user.id, "verify_email", now);
       return { sessionToken: await startSession(tx, user.id, now), devLinks: devOnly([link]) };

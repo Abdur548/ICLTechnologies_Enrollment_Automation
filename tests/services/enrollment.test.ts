@@ -136,7 +136,7 @@ describe("enrollStudent", () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
     const { studentId } = await signedUpStudent(db, s, NOW);
-    const row = { academyId: s.academy.id, courseId: s.course.id, studentId, state: "confirmed" as const, source: "public_link" as const, leadName: "Zara" };
+    const row = { academyId: s.academy.id, courseId: s.course.id, studentId, state: "confirmed" as const };
     await db.insert(enrollments).values(row);
     await expect(db.insert(enrollments).values(row)).rejects.toThrow();
   });

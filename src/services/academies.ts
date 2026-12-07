@@ -42,7 +42,6 @@ export async function setAcademyActive(db: Db, actor: Actor, academyId: string, 
 
 export type AcademySettingsPatch = {
   whatsappEnabled?: boolean;
-  classRemindersTo?: "student_and_guardians" | "guardians_only";
   termsUrl?: string | null;
 };
 

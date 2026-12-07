@@ -40,9 +40,9 @@ describe("academies", () => {
   test("an owner updates their own settings but not another academy's", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    await updateAcademySettings(db, s.owner, s.academy.id, { classRemindersTo: "guardians_only" });
+    await updateAcademySettings(db, s.owner, s.academy.id, { termsUrl: "https://bright.test/terms" });
     const [a] = await db.select().from(academies).where(eq(academies.id, s.academy.id));
-    expect(a).toMatchObject({ whatsappEnabled: false, classRemindersTo: "guardians_only" });
+    expect(a).toMatchObject({ whatsappEnabled: false, termsUrl: "https://bright.test/terms" });
     await expect(updateAcademySettings(db, s.owner, s.otherAcademy.id, { whatsappEnabled: true })).rejects.toThrow(ForbiddenError);
     await expect(updateAcademySettings(db, s.teacher, s.academy.id, { whatsappEnabled: false })).rejects.toThrow(ForbiddenError);
   });

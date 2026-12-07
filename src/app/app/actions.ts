@@ -1,6 +1,6 @@
 "use server";
 
-import { act, messageFor, optStr, str } from "@/lib/actions";
+import { act, optStr, str } from "@/lib/actions";
 import { requireStaff } from "@/lib/staff";
 import { localInputToUtc, parseMinutesList, parseMoney } from "@/domain/format";
 import type { PaymentPlan } from "@/domain/instalments";
@@ -9,8 +9,6 @@ import { createCourse, inviteTeacher, updateCourse } from "@/services/courses";
 import { addAssignment, addSession, addSessionSeries, cancelSession, moveSession } from "@/services/schedule";
 import { updateAcademySettings } from "@/services/academies";
 import { recordInstalmentPayment, setPaused, waiveInstalment } from "@/services/payments";
-import { createLead, importLeads } from "@/services/leads";
-import { newFormLink } from "@/services/students";
 
 
 function money(fd: FormData, name: string): number {
@@ -127,7 +125,6 @@ export async function saveSettingsAction(fd: FormData) {
   const { actor, academy, db } = await requireStaff();
   await act("/app/settings", () =>
     updateAcademySettings(db, actor, academy.id, {
-      classRemindersTo: str(fd, "classRemindersTo") === "guardians_only" ? "guardians_only" : "student_and_guardians",
       termsUrl: optStr(fd, "termsUrl"),
     }), "/app/settings?ok=Saved");
 }
@@ -153,37 +150,3 @@ export async function pauseAction(enrollmentId: string, paused: boolean) {
   await act("/app/students", () => setPaused(db, actor, enrollmentId, paused), `/app/students?ok=${paused ? "Paused" : "Resumed"}`);
 }
 
-export async function addLeadAction(fd: FormData) {
-  const { actor, academy, db } = await requireStaff();
-  await act("/app/leads", () =>
-    createLead(db, actor, academy.id, { name: str(fd, "name"), email: optStr(fd, "email"), phone: optStr(fd, "phone") }, "manual"),
-    "/app/leads?ok=Lead added. They have been sent the details form.");
-}
-
-export type ImportState = { done: boolean; created: number; errors: { line: number; message: string }[]; error?: string };
-
-export async function importLeadsAction(_prev: ImportState, fd: FormData): Promise<ImportState> {
-  const { actor, db } = await requireStaff();
-  const file = fd.get("file");
-  const text = file instanceof File && file.size > 0 ? await file.text() : str(fd, "csv");
-  if (!text) return { done: false, created: 0, errors: [], error: "Paste a spreadsheet or choose a CSV file." };
-  try {
-    const result = await importLeads(db, actor, text);
-    return { done: true, ...result };
-  } catch (e) {
-    const message = messageFor(e);
-    if (message === null) throw e;
-    return { done: false, created: 0, errors: [], error: message };
-  }
-}
-
-export async function formLinkAction(enrollmentId: string): Promise<{ url?: string; error?: string }> {
-  const { actor, db } = await requireStaff();
-  try {
-    return { url: await newFormLink(db, actor, enrollmentId) };
-  } catch (e) {
-    const message = messageFor(e);
-    if (message === null) throw e;
-    return { error: message };
-  }
-}

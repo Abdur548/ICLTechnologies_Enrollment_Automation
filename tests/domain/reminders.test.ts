@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, leadNudgeTimes, weeklySummaryAt } from "@/domain/reminders";
+import { assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt } from "@/domain/reminders";
 
 const iso = (xs: { code: string; sendAt: Date }[]) => xs.map((x) => [x.code, x.sendAt.toISOString()]);
 
@@ -24,8 +24,8 @@ describe("reminder times", () => {
   test("weekly summary is Monday 9am of that week", () => {
     expect(weeklySummaryAt(new Date("2027-01-13T12:00:00Z"), "Europe/London")).toEqual({ isoWeek: "2027-W02", sendAt: new Date("2027-01-11T09:00:00Z") });
   });
-  test("lead nudges 2 and 5 days after the lead arrives", () => {
-    expect(iso(leadNudgeTimes(new Date("2027-01-10T10:00:00Z"), "Europe/London"))).toEqual([
+  test("sign-up nudges 2 and 5 days after signing up, at 9am local", () => {
+    expect(iso(signupNudgeTimes(new Date("2027-01-10T10:00:00Z"), "Europe/London"))).toEqual([
       ["nudge2d", "2027-01-12T09:00:00.000Z"], ["nudge5d", "2027-01-15T09:00:00.000Z"],
     ]);
   });
