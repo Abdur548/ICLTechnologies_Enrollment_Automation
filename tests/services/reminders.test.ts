@@ -33,7 +33,7 @@ describe("dueReminderJobs", () => {
     expect(await keys(db, at("2027-01-11T19:10:00Z"), s.academy.id)).toEqual([key]);
     const [job] = (await dueReminderJobs(db, at("2027-01-11T19:10:00Z"))).filter((j) => j.key === key);
     expect(job).toMatchObject({ kind: "class_reminder", channels: ["email"], data: { courseName: "GCSE Maths", joinUrl: "https://meet/x" } });
-    expect(job.to.map((r) => r.role)).toEqual(["student", "guardian"]);
+    expect(job.to).toEqual([{ name: "Ali Khan", role: "student", email: "ali@example.com", phone: "+447912345678" }]);
     await recordSent(db, { key, channel: "email", status: "sent" }, NOW);
     expect(await keys(db, at("2027-01-11T19:15:00Z"), s.academy.id)).toEqual([]);
   });
@@ -54,7 +54,7 @@ describe("dueReminderJobs", () => {
     await setPaused(db, s.owner, e, true);
     const jobs = (await dueReminderJobs(db, at("2027-02-11T09:35:00Z"))).filter((j) => j.academyId === s.academy.id);
     expect(jobs.map((j) => j.kind)).toEqual(["instalment_overdue"]);
-    expect(jobs[0].to.map((r) => r.role)).toEqual(["guardian"]);
+    expect(jobs[0].to.map((r) => [r.role, r.email])).toEqual([["student", "ali@example.com"]]);
   });
   test("no reminders for a class that has already started or work already due", async () => {
     const db = await createTestDb();

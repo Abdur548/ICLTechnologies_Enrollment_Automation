@@ -3,11 +3,10 @@ import type { Db } from "@/db/client";
 import { academies, courses, enrollments, instalments, students, users } from "@/db/schema";
 import { nextState } from "@/domain/lifecycle";
 import { channelsFor } from "@/domain/messages";
-import { todayIn } from "@/domain/people";
 import { can, type Action, type Actor } from "@/domain/permissions";
 import { ForbiddenError, NotFoundError } from "./errors";
-import { studentRecipients } from "./leads";
 import { enqueue } from "./outbox";
+import { studentRecipients } from "./recipients";
 import { appUrl } from "./tokens";
 
 type PaymentActor = Actor | "payment_service";
@@ -27,7 +26,7 @@ async function loadEnrollmentFor(db: Db, by: PaymentActor, enrollmentId: string,
   return row;
 }
 
-/** confirmed → paid → enrolled, a student login, and the welcome and owner messages. */
+/** confirmed → paid → enrolled, and the welcome and owner messages. The student already has their own login. */
 async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, academy: typeof academies.$inferSelect, now: Date) {
   const state = nextState(nextState(enrollment.state, "first_payment"), "enroll");
   const [moved] = await tx
@@ -40,17 +39,14 @@ async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, acade
   const studentId = enrollment.studentId!;
   const [student] = await tx.select().from(students).where(eq(students.id, studentId));
   const [course] = await tx.select().from(courses).where(eq(courses.id, enrollment.courseId!));
-  const [login] = await tx.select({ id: users.id }).from(users).where(eq(users.studentId, studentId));
-  if (!login) await tx.insert(users).values({ academyId: academy.id, role: "student", name: student.name, email: null, studentId });
 
-  const today = todayIn(academy.timeZone, now);
   const portalUrl = appUrl(`/login?academy=${academy.slug}`);
   await enqueue(tx, {
     key: `enr:${enrollment.id}:welcome`,
     kind: "welcome",
     academyId: academy.id,
     sendAt: now.toISOString(),
-    to: await studentRecipients(tx, academy, studentId, "welcome", today),
+    to: await studentRecipients(tx, studentId),
     channels: channelsFor("welcome", academy),
     data: { studentName: student.name, courseName: course.name, academyName: academy.name, portalUrl },
   });

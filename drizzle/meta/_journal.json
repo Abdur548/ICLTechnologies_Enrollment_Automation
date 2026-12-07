@@ -22,6 +22,13 @@
       "when": 1796651031006,
       "tag": "0002_violet_gorgon",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796652494137,
+      "tag": "0003_dazzling_mimic",
+      "breakpoints": true
     }
   ]
 }

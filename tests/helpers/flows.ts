@@ -1,19 +1,38 @@
+import { eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { confirmEnrollment, createLead, submitDetails } from "@/services/leads";
+import { users } from "@/db/schema";
+import type { Actor } from "@/domain/permissions";
+import { getActor, signUpStudent } from "@/services/auth";
+import { enrollStudent } from "@/services/enrollment";
 import type { Seed } from "./fixtures";
 
 export const tokenOf = (formUrl: string) => formUrl.split("/f/")[1];
 
-/** A lead taken through details and confirmation for s.course, with a 12-year-old and one guardian. */
-export async function confirmedEnrollment(db: Db, s: Seed, now: Date, opts: { courseId?: string; studentName?: string; studentEmail?: string } = {}) {
-  const { enrollmentId, formUrl } = await createLead(db, s.owner, s.academy.id, { name: "Sara Khan", email: "sara@example.com" }, "manual", now);
-  const token = tokenOf(formUrl);
-  await submitDetails(db, token, {
-    courseId: opts.courseId ?? s.course.id,
-    filledBy: "guardian",
-    student: { name: opts.studentName ?? "Ali Khan", dateOfBirth: "2015-04-01", email: opts.studentEmail ?? null },
-    guardians: [{ name: "Sara Khan", email: "sara@example.com", phone: "07911 123456", relationship: "mother" }],
-  }, now);
-  await confirmEnrollment(db, token, { agreedByName: "Sara Khan", agreedByRole: "guardian", ip: "127.0.0.1" }, now);
-  return { enrollmentId, token };
+/** "Ali Khan" → "ali.khan@example.com", so students with different names never share an email. */
+const emailFor = (name: string) => `${name.trim().toLowerCase().split(/\s+/).join(".")}@example.com`;
+
+/** A student who signed up on s.academy's page. Their email is confirmed unless `verified` is false. */
+export async function signedUpStudent(
+  db: Db, s: Seed, now: Date, opts: { email?: string; name?: string; verified?: boolean } = {},
+): Promise<{ actor: Actor; userId: string; studentId: string }> {
+  const name = opts.name ?? "Zara Ahmed";
+  const { sessionToken } = await signUpStudent(
+    db, s.academy.slug, { name, email: opts.email ?? emailFor(name), phone: "07912 345678", password: "password123" }, now,
+  );
+  const actor = (await getActor(db, sessionToken, now))!;
+  if (opts.verified !== false) await db.update(users).set({ emailVerifiedAt: now }).where(eq(users.id, actor.userId));
+  return { actor, userId: actor.userId, studentId: actor.studentId! };
+}
+
+/** An adult student who signed up and enrolled in s.course (or opts.courseId) without a card: confirmed, nothing paid. */
+export async function confirmedEnrollment(
+  db: Db, s: Seed, now: Date, opts: { courseId?: string; studentName?: string; studentEmail?: string } = {},
+): Promise<{ enrollmentId: string; actor: Actor }> {
+  const name = opts.studentName ?? "Ali Khan";
+  const { actor } = await signedUpStudent(db, s, now, { name, email: opts.studentEmail });
+  const { enrollmentId } = await enrollStudent(
+    db, actor, opts.courseId ?? s.course.id, { name, dateOfBirth: "2000-04-01", phone: "07912 345678" },
+    { ip: "127.0.0.1", paymentMode: "manual" }, now,
+  );
+  return { enrollmentId, actor };
 }

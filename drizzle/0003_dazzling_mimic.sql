@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "enrollments_student_course_active" ON "enrollments" USING btree ("student_id","course_id") WHERE "state" in ('confirmed', 'paid', 'enrolled');

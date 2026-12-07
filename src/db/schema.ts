@@ -1,5 +1,6 @@
+import { sql } from "drizzle-orm";
 import {
-  bigserial, boolean, date, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uuid,
+  bigserial, boolean, date, integer, jsonb, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
 import type { PaymentPlan } from "@/domain/instalments";
 import type { ReminderSettings } from "@/domain/settings";
@@ -116,24 +117,33 @@ export const guardians = pgTable("guardians", {
 
 export type EnrollmentStateValue = EnrollmentState;
 
-export const enrollments = pgTable("enrollments", {
-  id: id(),
-  academyId: uuid("academy_id").notNull().references(() => academies.id),
-  courseId: uuid("course_id").references(() => courses.id),
-  studentId: uuid("student_id").references(() => students.id),
-  state: text("state").$type<EnrollmentStateValue>().notNull(),
-  paused: boolean("paused").notNull().default(false),
-  source: text("source").$type<"manual" | "import" | "public_link">().notNull(),
-  leadName: text("lead_name").notNull(),
-  leadEmail: text("lead_email"),
-  leadPhone: text("lead_phone"),
-  formTokenHash: text("form_token_hash").unique(),
-  formTokenVersion: integer("form_token_version").notNull().default(1),
-  formTokenExpiresAt: ts("form_token_expires_at"),
-  confirmedAt: ts("confirmed_at"),
-  enrolledAt: ts("enrolled_at"),
-  createdAt: createdAt(),
-});
+export const enrollments = pgTable(
+  "enrollments",
+  {
+    id: id(),
+    academyId: uuid("academy_id").notNull().references(() => academies.id),
+    courseId: uuid("course_id").references(() => courses.id),
+    studentId: uuid("student_id").references(() => students.id),
+    state: text("state").$type<EnrollmentStateValue>().notNull(),
+    paused: boolean("paused").notNull().default(false),
+    source: text("source").$type<"manual" | "import" | "public_link">().notNull(),
+    leadName: text("lead_name").notNull(),
+    leadEmail: text("lead_email"),
+    leadPhone: text("lead_phone"),
+    formTokenHash: text("form_token_hash").unique(),
+    formTokenVersion: integer("form_token_version").notNull().default(1),
+    formTokenExpiresAt: ts("form_token_expires_at"),
+    confirmedAt: ts("confirmed_at"),
+    enrolledAt: ts("enrolled_at"),
+    createdAt: createdAt(),
+  },
+  // A student holds at most one live (confirmed, paid or enrolled) enrollment per course.
+  (t) => [
+    uniqueIndex("enrollments_student_course_active")
+      .on(t.studentId, t.courseId)
+      .where(sql`"state" in ('confirmed', 'paid', 'enrolled')`),
+  ],
+);
 
 export const instalments = pgTable(
   "instalments",
