@@ -5,7 +5,7 @@ import { isUniqueViolation } from "@/db/errors";
 import { academies, consents, courses, enrollments, instalments, students, users } from "@/db/schema";
 import { generateInstalments } from "@/domain/instalments";
 import { channelsFor } from "@/domain/messages";
-import { normalizePhone, todayIn } from "@/domain/people";
+import { normalizePhone, todayIn, type Country } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors";
 import { enqueue } from "./outbox";
@@ -21,7 +21,24 @@ export function demoPaymentsEnabled(): boolean {
 }
 
 const alreadyEnrolled = () => new ValidationError("already_enrolled", "You're already enrolled in this course");
+const badBirthday = () => new ValidationError("invalid_date_of_birth", "Enter your date of birth");
 const isRealDay = (day: string) => ISO_DAY.test(day) && DateTime.fromISO(day, { zone: "UTC" }).isValid;
+
+/** True for an id shaped like a UUID, so a mistyped link is "not found" rather than a database error. */
+export const isUuid = (id: string) => UUID.test(id);
+
+/** A student's own details, checked and tidied. A date of birth may be left out (null); one given must be a real past date. */
+export function cleanDetails(
+  input: { name: string; phone: string; dateOfBirth: string | null }, academy: { country: Country }, today: string,
+): { name: string; phone: string; dateOfBirth: string | null } {
+  const name = input.name.trim();
+  if (!name) throw new ValidationError("name_required", "Enter your full name");
+  const dateOfBirth = input.dateOfBirth?.trim() || null;
+  if (dateOfBirth !== null && (!isRealDay(dateOfBirth) || dateOfBirth > today)) throw badBirthday();
+  const phone = normalizePhone(input.phone.trim(), academy.country);
+  if (!phone) throw new ValidationError("invalid_phone", "Enter a valid WhatsApp number");
+  return { name, phone, dateOfBirth };
+}
 
 /**
  * A signed-in student enrolls themselves in one of their academy's open courses: their details are
@@ -42,7 +59,7 @@ export async function enrollStudent(
   const [account] = await db.select({ emailVerifiedAt: users.emailVerifiedAt }).from(users).where(eq(users.id, actor.userId));
   if (!account?.emailVerifiedAt) throw new ValidationError("email_unverified", "Confirm your email first");
 
-  if (!UUID.test(courseId)) throw new NotFoundError();
+  if (!isUuid(courseId)) throw new NotFoundError();
   const [row] = await db
     .select({ course: courses, academy: academies })
     .from(courses)
@@ -51,13 +68,9 @@ export async function enrollStudent(
   if (!row) throw new NotFoundError();
   const { course, academy } = row;
 
-  const name = details.name.trim();
-  if (!name) throw new ValidationError("name_required", "Enter your full name");
   const today = todayIn(academy.timeZone, now);
-  const dateOfBirth = details.dateOfBirth.trim();
-  if (!isRealDay(dateOfBirth) || dateOfBirth > today) throw new ValidationError("invalid_date_of_birth", "Enter your date of birth");
-  const phone = normalizePhone(details.phone.trim(), academy.country);
-  if (!phone) throw new ValidationError("invalid_phone", "Enter a valid WhatsApp number");
+  const { name, phone, dateOfBirth } = cleanDetails(details, academy, today);
+  if (!dateOfBirth) throw badBirthday();
   const plan = generateInstalments(course.paymentPlan, course.priceMinor, today);
   const studentId = actor.studentId;
 

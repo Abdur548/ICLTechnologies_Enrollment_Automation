@@ -1,64 +1,176 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
-import { seedAcademy } from "../helpers/fixtures";
-import { confirmedEnrollment } from "../helpers/flows";
-import { getStudentHome } from "@/services/student-view";
+import { seedAcademy, type Seed } from "../helpers/fixtures";
+import { signedUpStudent } from "../helpers/flows";
+import { getCourseForEnrollment, getStudentDashboard, updateMyDetails } from "@/services/student-view";
+import { enrollStudent } from "@/services/enrollment";
 import { recordInstalmentPayment, setPaused } from "@/services/payments";
 import { addAssignment, addSession } from "@/services/schedule";
-import { ForbiddenError } from "@/services/errors";
-import { enrollments, users } from "@/db/schema";
+import { ForbiddenError, NotFoundError } from "@/services/errors";
+import { courses, students, users } from "@/db/schema";
 import type { Db } from "@/db/client";
-import type { Actor } from "@/domain/permissions";
 
-const NOW = new Date("2027-01-10T10:00:00Z");
+const NOW = new Date("2027-01-10T10:00:00Z"); // Sunday
+const details = { name: "Zara Ahmed", dateOfBirth: "2000-04-01", phone: "07912 345678" };
+const demo = { ip: "127.0.0.1", paymentMode: "demo" as const };
+const manual = { ip: "127.0.0.1", paymentMode: "manual" as const };
+const threeMonthly = [
+  { number: 1, amountMinor: 10000, dueDate: "2027-01-10" },
+  { number: 2, amountMinor: 10000, dueDate: "2027-02-10" },
+  { number: 3, amountMinor: 10000, dueDate: "2027-03-10" },
+];
 
-async function studentActor(db: Db, enrollmentId: string): Promise<Actor> {
-  const [e] = await db.select().from(enrollments).where(eq(enrollments.id, enrollmentId));
-  const [u] = await db.select().from(users).where(eq(users.studentId, e.studentId!));
-  return { userId: u.id, role: "student", academyId: u.academyId, studentId: e.studentId };
+/** The ValidationError code (or error name) a promise rejects with; null if it resolves. */
+async function failure(p: Promise<unknown>): Promise<string | null> {
+  try {
+    await p;
+    return null;
+  } catch (e) {
+    return (e as { code?: string }).code ?? (e as Error).name;
+  }
 }
 
-describe("getStudentHome", () => {
-  test("shows the next two weeks of classes and due dates", async () => {
+/** Tuesday and Thursday 7pm London classes: Thu 7 Jan (past), Tue 12, Thu 14 and Tue 19 Jan. */
+async function tuesThursClasses(db: Db, s: Seed) {
+  for (const startsAt of ["2027-01-07T19:00:00Z", "2027-01-12T19:00:00Z", "2027-01-14T19:00:00Z", "2027-01-19T19:00:00Z"]) {
+    await addSession(db, s.owner, s.course.id, { startsAt: new Date(startsAt), durationMinutes: 60, joinUrl: "https://meet/x" });
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+describe("getStudentDashboard", () => {
+  test("a new student sees the courses they can join, and that their email needs confirming", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    const { enrollmentId } = await confirmedEnrollment(db, s, NOW);
-    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
-    await addSession(db, s.owner, s.course.id, { startsAt: new Date("2027-01-12T19:00:00Z"), durationMinutes: 60, joinUrl: "https://meet/a" });
-    await addSession(db, s.owner, s.course.id, { startsAt: new Date("2027-02-12T19:00:00Z"), durationMinutes: 60, joinUrl: "https://meet/b" });
-    await addAssignment(db, s.owner, s.course.id, { title: "Sheet 1", dueAt: new Date("2027-01-15T17:00:00Z") });
-    const home = await getStudentHome(db, await studentActor(db, enrollmentId), NOW);
-    expect(home.courses).toHaveLength(1);
-    expect(home.courses[0]).toMatchObject({ courseName: "GCSE Maths", paused: false });
-    expect(home.courses[0].sessions.map((x) => x.joinUrl)).toEqual(["https://meet/a"]);
-    expect(home.courses[0].assignments.map((a) => a.title)).toEqual(["Sheet 1"]);
+    await tuesThursClasses(db, s);
+    const { actor } = await signedUpStudent(db, s, NOW, { verified: false, email: "zara@example.com" });
+    const d = await getStudentDashboard(db, actor, NOW);
+    expect(d.emailVerified).toBe(false);
+    expect(d.student).toEqual({ name: "Zara Ahmed", email: "zara@example.com", phone: "+447912345678", dateOfBirth: null });
+    expect(d.academy).toEqual({ name: "Bright Tutors", timeZone: "Europe/London", currency: "GBP", termsUrl: null });
+    expect(d.enrollments).toEqual([]);
+    expect(d.nextClass).toBeNull();
+    expect(d.week).toEqual([]);
+    expect(d.dueDates).toEqual([]);
+    expect(d.openCourses).toEqual([{
+      courseId: s.course.id, name: "GCSE Maths", priceMinor: 30000, startDate: "2027-01-05", endDate: "2027-04-01",
+      schedule: "Tue & Thu, 7pm", plan: threeMonthly, full: false,
+    }]);
   });
-  test("a paused student sees classes without join links", async () => {
+
+  test("once enrolled, the student sees their classes, due dates and payments", async () => {
+    vi.stubEnv("DEMO_PAYMENTS", "1");
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    const { enrollmentId } = await confirmedEnrollment(db, s, NOW);
-    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
-    await addSession(db, s.owner, s.course.id, { startsAt: new Date("2027-01-12T19:00:00Z"), durationMinutes: 60, joinUrl: "https://meet/a" });
+    await tuesThursClasses(db, s);
+    await addAssignment(db, s.teacher, s.course.id, { title: "Sheet 1", dueAt: new Date("2027-01-15T17:00:00Z") });
+    await addAssignment(db, s.teacher, s.course.id, { title: "Mock exam", dueAt: new Date("2027-02-20T17:00:00Z") });
+    const { actor } = await signedUpStudent(db, s, NOW);
+    const { enrollmentId } = await enrollStudent(db, actor, s.course.id, details, demo, NOW);
+    const d = await getStudentDashboard(db, actor, NOW);
+    expect(d.openCourses).toEqual([]);
+    expect(d.nextClass).toEqual({ courseName: "GCSE Maths", startsAt: new Date("2027-01-12T19:00:00Z"), durationMinutes: 60, joinUrl: "https://meet/x" });
+    expect(d.week.map((c) => c.startsAt.toISOString())).toEqual(["2027-01-12T19:00:00.000Z", "2027-01-14T19:00:00.000Z"]);
+    expect(d.dueDates).toEqual([{ courseName: "GCSE Maths", title: "Sheet 1", dueAt: new Date("2027-01-15T17:00:00Z"), submitUrl: null }]);
+    expect(d.enrollments).toHaveLength(1);
+    expect(d.enrollments[0]).toMatchObject({ enrollmentId, courseName: "GCSE Maths", state: "enrolled", paused: false });
+    expect(d.enrollments[0].instalments).toEqual([
+      { ...threeMonthly[0], state: "paid" }, { ...threeMonthly[1], state: "due" }, { ...threeMonthly[2], state: "due" },
+    ]);
+    const midClass = await getStudentDashboard(db, actor, new Date("2027-01-12T19:30:00Z"));
+    expect(midClass.nextClass).toMatchObject({ startsAt: new Date("2027-01-12T19:00:00Z"), joinUrl: "https://meet/x" });
+  });
+
+  test("a paused student sees their classes without join links", async () => {
+    vi.stubEnv("DEMO_PAYMENTS", "1");
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await tuesThursClasses(db, s);
+    const { actor } = await signedUpStudent(db, s, NOW);
+    const { enrollmentId } = await enrollStudent(db, actor, s.course.id, details, demo, NOW);
     await setPaused(db, s.owner, enrollmentId, true);
-    const home = await getStudentHome(db, await studentActor(db, enrollmentId), NOW);
-    expect(home.courses[0].paused).toBe(true);
-    expect(home.courses[0].sessions.map((x) => x.joinUrl)).toEqual([null]);
+    const d = await getStudentDashboard(db, actor, NOW);
+    expect(d.enrollments[0].paused).toBe(true);
+    expect(d.nextClass?.joinUrl).toBeNull();
+    expect(d.week.map((c) => c.joinUrl)).toEqual([null, null]);
   });
-  test("a student sees only their own courses, never a sibling's", async () => {
+
+  test("an enrollment awaiting payment shows its instalments but no classes yet", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    const ali = await confirmedEnrollment(db, s, NOW, { studentName: "Ali Khan" });
-    const zara = await confirmedEnrollment(db, s, NOW, { studentName: "Zara Khan" });
-    await recordInstalmentPayment(db, s.owner, { enrollmentId: ali.enrollmentId, number: 1 }, NOW);
-    await recordInstalmentPayment(db, s.owner, { enrollmentId: zara.enrollmentId, number: 1 }, NOW);
-    const home = await getStudentHome(db, await studentActor(db, ali.enrollmentId), NOW);
-    expect(home.studentName).toBe("Ali Khan");
-    expect(home.courses).toHaveLength(1);
+    await tuesThursClasses(db, s);
+    const { actor } = await signedUpStudent(db, s, NOW);
+    await enrollStudent(db, actor, s.course.id, details, manual, NOW);
+    const d = await getStudentDashboard(db, actor, NOW);
+    expect(d.enrollments.map((e) => [e.state, e.instalments.map((i) => i.state)])).toEqual([["confirmed", ["due", "due", "due"]]]);
+    expect(d.nextClass).toBeNull();
+    expect(d.week).toEqual([]);
+    expect(d.openCourses).toEqual([]);
   });
-  test("only students have a student home", async () => {
+
+  test("a course with no seats left is shown as full", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
-    await expect(getStudentHome(db, s.owner, NOW)).rejects.toThrow(ForbiddenError);
+    await db.update(courses).set({ seatLimit: 1 }).where(eq(courses.id, s.course.id));
+    const ali = await signedUpStudent(db, s, NOW, { name: "Ali Khan" });
+    const { enrollmentId } = await enrollStudent(db, ali.actor, s.course.id, { ...details, name: "Ali Khan" }, manual, NOW);
+    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
+    const { actor } = await signedUpStudent(db, s, NOW);
+    expect((await getStudentDashboard(db, actor, NOW)).openCourses.map((c) => [c.name, c.full])).toEqual([["GCSE Maths", true]]);
+  });
+
+  test("only students have a dashboard, and a student never sees a classmate's enrollment", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await expect(getStudentDashboard(db, s.teacher, NOW)).rejects.toThrow(ForbiddenError);
+    const ali = await signedUpStudent(db, s, NOW, { name: "Ali Khan" });
+    await enrollStudent(db, ali.actor, s.course.id, { ...details, name: "Ali Khan" }, manual, NOW);
+    const zara = await signedUpStudent(db, s, NOW);
+    const { enrollmentId } = await enrollStudent(db, zara.actor, s.course.id, details, manual, NOW);
+    const d = await getStudentDashboard(db, zara.actor, NOW);
+    expect(d.student.name).toBe("Zara Ahmed");
+    expect(d.enrollments.map((e) => e.enrollmentId)).toEqual([enrollmentId]);
+  });
+});
+
+describe("getCourseForEnrollment", () => {
+  test("gives one course the student can join, and not-found for anything else", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { actor } = await signedUpStudent(db, s, NOW);
+    const found = await getCourseForEnrollment(db, actor, s.course.id, NOW);
+    expect(found.course).toMatchObject({ courseId: s.course.id, name: "GCSE Maths", plan: threeMonthly, full: false });
+    expect(found.academy).toMatchObject({ name: "Bright Tutors", currency: "GBP" });
+    expect(found).toMatchObject({ emailVerified: true, student: { name: "Zara Ahmed", phone: "+447912345678" } });
+
+    const [elsewhere] = await db
+      .insert(courses)
+      .values({ academyId: s.otherAcademy.id, name: "Urdu", priceMinor: 5000, startDate: "2027-01-05", endDate: "2027-03-01", paymentPlan: { kind: "equal", count: 1 } })
+      .returning();
+    await expect(getCourseForEnrollment(db, actor, elsewhere.id, NOW)).rejects.toThrow(NotFoundError);
+    await expect(getCourseForEnrollment(db, actor, "not-a-course", NOW)).rejects.toThrow(NotFoundError);
+    await expect(getCourseForEnrollment(db, s.owner, s.course.id, NOW)).rejects.toThrow(ForbiddenError);
+    await enrollStudent(db, actor, s.course.id, details, manual, NOW);
+    await expect(getCourseForEnrollment(db, actor, s.course.id, NOW)).rejects.toThrow(NotFoundError);
+  });
+});
+
+describe("updateMyDetails", () => {
+  test("a student corrects their own details; a bad phone or a future birthday is refused", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { actor, userId, studentId } = await signedUpStudent(db, s, NOW);
+    expect(await failure(updateMyDetails(db, actor, { name: "Zara", phone: "123", dateOfBirth: null }))).toBe("invalid_phone");
+    expect(await failure(updateMyDetails(db, actor, { name: "Zara", phone: "07911 123456", dateOfBirth: "2999-01-01" }))).toBe("invalid_date_of_birth");
+    expect(await failure(updateMyDetails(db, actor, { name: " ", phone: "07911 123456", dateOfBirth: null }))).toBe("name_required");
+    await updateMyDetails(db, actor, { name: "Zara A. Ahmed", phone: "07911 123456", dateOfBirth: "2001-02-03" });
+    const [row] = await db.select().from(students).where(eq(students.id, studentId));
+    expect(row).toMatchObject({ name: "Zara A. Ahmed", phone: "+447911123456", dateOfBirth: "2001-02-03" });
+    expect((await db.select().from(users).where(eq(users.id, userId)))[0].name).toBe("Zara A. Ahmed");
+    await expect(updateMyDetails(db, s.owner, { name: "Olivia", phone: "07911 123456", dateOfBirth: null })).rejects.toThrow(ForbiddenError);
   });
 });

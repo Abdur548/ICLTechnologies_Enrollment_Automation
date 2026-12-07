@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { formatMoney, localInputToUtc, parseMinutesList, parseMoney, utcToLocalInput } from "@/domain/format";
+import { formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput } from "@/domain/format";
 
 describe("money", () => {
   test("parses typed amounts into minor units", () => {
@@ -34,5 +34,28 @@ describe("parseMinutesList", () => {
     expect(parseMinutesList("")).toEqual([]);
     expect(parseMinutesList("60, soon")).toBeNull();
     expect(parseMinutesList("50000")).toBeNull();
+  });
+});
+
+describe("summariseSchedule", () => {
+  const at = (...isos: string[]) => isos.map((iso) => new Date(iso));
+  test("the same time on two days", () => {
+    expect(summariseSchedule(at("2027-01-12T19:00:00Z", "2027-01-14T19:00:00Z", "2027-01-19T19:00:00Z"), "Europe/London")).toBe("Tue & Thu, 7pm");
+  });
+  test("one day, with minutes", () => {
+    expect(summariseSchedule(at("2027-01-11T17:30:00Z"), "Europe/London")).toBe("Mon, 5:30pm");
+  });
+  test("different times on different days", () => {
+    expect(summariseSchedule(at("2027-01-12T19:00:00Z", "2027-01-14T17:00:00Z"), "Europe/London")).toBe("Tue 7pm, Thu 5pm");
+  });
+  test("three days at one time", () => {
+    expect(summariseSchedule(at("2027-01-15T19:00:00Z", "2027-01-11T19:00:00Z", "2027-01-13T19:00:00Z"), "Europe/London")).toBe("Mon, Wed & Fri, 7pm");
+  });
+  test("local time holds across summer time, and noon reads 12pm", () => {
+    expect(summariseSchedule(at("2027-06-01T18:00:00Z", "2027-01-12T19:00:00Z"), "Europe/London")).toBe("Tue, 7pm");
+    expect(summariseSchedule(at("2027-01-16T12:00:00Z"), "Europe/London")).toBe("Sat, 12pm");
+  });
+  test("no classes", () => {
+    expect(summariseSchedule([], "Europe/London")).toBe("");
   });
 });

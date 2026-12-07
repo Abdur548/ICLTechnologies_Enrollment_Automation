@@ -39,3 +39,33 @@ export function parseMinutesList(input: string): number[] | null {
   if (nums.some((n) => !Number.isInteger(n) || n < 1 || n > MAX_REMINDER_MINUTES)) return null;
   return [...new Set(nums)].sort((a, b) => b - a);
 }
+
+const DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** 19:00 → "7pm", 17:30 → "5:30pm", 12:00 → "12pm". */
+function clockTime(minutesIntoDay: number): string {
+  const hour = Math.floor(minutesIntoDay / 60);
+  const minute = minutesIntoDay % 60;
+  return `${hour % 12 || 12}${minute ? `:${String(minute).padStart(2, "0")}` : ""}${hour < 12 ? "am" : "pm"}`;
+}
+
+/** ["Mon", "Wed", "Fri"] → "Mon, Wed & Fri". */
+const listOf = (items: string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} & ${items[items.length - 1]}`);
+
+/**
+ * A course's weekly pattern in the academy's time, from its class start times: "Tue & Thu, 7pm",
+ * "Mon, 5:30pm", or "Tue 7pm, Thu 5pm" when the time differs by day. Empty with no classes.
+ */
+export function summariseSchedule(starts: Date[], timeZone: string): string {
+  const slots = new Map<string, { day: number; minutes: number }>();
+  for (const start of starts) {
+    const local = DateTime.fromJSDate(start, { zone: timeZone });
+    slots.set(`${local.weekday}:${local.hour * 60 + local.minute}`, { day: local.weekday, minutes: local.hour * 60 + local.minute });
+  }
+  const sorted = [...slots.values()].sort((a, b) => a.day - b.day || a.minutes - b.minutes);
+  if (sorted.length === 0) return "";
+  if (new Set(sorted.map((s) => s.minutes)).size === 1) {
+    return `${listOf(sorted.map((s) => DAY_NAMES[s.day - 1]))}, ${clockTime(sorted[0].minutes)}`;
+  }
+  return sorted.map((s) => `${DAY_NAMES[s.day - 1]} ${clockTime(s.minutes)}`).join(", ");
+}
