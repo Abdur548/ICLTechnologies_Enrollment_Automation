@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { isUniqueViolation } from "@/db/errors";
 import { academies, loginTokens, sessions, students, users, type LinkPurpose } from "@/db/schema";
@@ -36,6 +36,7 @@ export const normalEmail = (email: string) => email.trim().toLowerCase();
 const devOnly = (links: string[]) => (process.env.NODE_ENV === "production" ? [] : links);
 
 const badCredentials = () => new ValidationError("bad_credentials", "Email or password is wrong");
+const locked = () => new ValidationError("locked", `Too many tries. Try again in ${LOCK_MINUTES} minutes.`);
 const emailTaken = () => new ValidationError("email_taken", "This email already has an account. Sign in instead.");
 
 type UserRow = typeof users.$inferSelect;
@@ -66,25 +67,27 @@ export async function signIn(db: Db, email: string, password: string, now: Date 
     throw badCredentials();
   }
   const { user } = row;
-  if (user.lockedUntil && user.lockedUntil > now) throw new ValidationError("locked", `Too many tries. Try again in ${LOCK_MINUTES} minutes.`);
 
-  if (!(await verifyPassword(password, user.passwordHash))) {
-    const lockRanOut = user.lockedUntil !== null; // a lock still set here has run out: count afresh
-    const [counted] = await db
-      .update(users)
-      .set({ failedLogins: lockRanOut ? 1 : sql`${users.failedLogins} + 1`, lockedUntil: null })
-      .where(eq(users.id, user.id))
-      .returning({ failedLogins: users.failedLogins });
-    if (counted.failedLogins >= LOCK_AFTER_FAILURES) {
-      await db.update(users).set({ lockedUntil: new Date(now.getTime() + LOCK_MINUTES * 60_000) }).where(eq(users.id, user.id));
-    }
-    throw badCredentials();
-  }
+  // Every try is counted before the password is checked, in one update that skips a locked
+  // account, so tries sent all at once cannot get past the limit. A lock that has run out starts
+  // the count afresh. A right password then clears the count.
+  const tries = sql`case when ${users.lockedUntil} is null then ${users.failedLogins} + 1 else 1 end`;
+  const lockEnds = new Date(now.getTime() + LOCK_MINUTES * 60_000).toISOString();
+  const [counted] = await db
+    .update(users)
+    .set({
+      failedLogins: tries,
+      lockedUntil: sql`case when ${tries} >= ${LOCK_AFTER_FAILURES} then ${lockEnds}::timestamptz else null end`,
+    })
+    .where(and(eq(users.id, user.id), or(isNull(users.lockedUntil), lte(users.lockedUntil, now))))
+    .returning({ id: users.id });
+  if (!counted) throw locked();
+  if (!(await verifyPassword(password, user.passwordHash))) throw badCredentials();
+  await db.update(users).set({ failedLogins: 0, lockedUntil: null }).where(eq(users.id, user.id));
 
   if (user.academyId !== null && row.academyActive !== true) {
     throw new ValidationError("academy_off", "This academy's account is switched off");
   }
-  await db.update(users).set({ failedLogins: 0, lockedUntil: null }).where(eq(users.id, user.id));
   return { sessionToken: await startSession(db, user.id, now), actor: actorOf(user) };
 }
 
@@ -197,8 +200,9 @@ export async function requestPasswordReset(db: Db, email: string, now: Date = ne
 
 /**
  * Set a password from a set-password (invite) or reset link. Confirms the email (the link reached
- * it), clears any lock, signs out every other session and signs this one in. A weak password is
- * refused before the link is used, so it can be tried again.
+ * it), clears any lock, retires the account's other set-password and reset links, signs out every
+ * other session and signs this one in. A weak password is refused before the link is used, so it
+ * can be tried again.
  */
 export async function setPasswordWithToken(
   db: Db, token: string, password: string, now: Date = new Date(),
@@ -208,6 +212,11 @@ export async function setPasswordWithToken(
   return db.transaction(async (tx) => {
     const userId = await useLink(tx, token, ["set_password", "password_reset"], now);
     if (!userId) return null;
+    // Any other set-password or reset link for this account stops working too.
+    await tx
+      .update(loginTokens)
+      .set({ usedAt: now })
+      .where(and(eq(loginTokens.userId, userId), inArray(loginTokens.purpose, ["set_password", "password_reset"]), isNull(loginTokens.usedAt)));
     const [current] = await tx.select().from(users).where(eq(users.id, userId));
     const [user] = await tx
       .update(users)

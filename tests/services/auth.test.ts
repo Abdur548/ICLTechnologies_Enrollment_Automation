@@ -84,6 +84,16 @@ describe("signing in with a password", () => {
     expect(await failure(signIn(db, "owner@bright.test", "owner-pass-1", minutes(17)))).toBeNull();
   });
 
+  test("wrong passwords sent all at once still lock the account after five", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await setPassword(db, s.owner, "owner-pass-1");
+    const tries = await Promise.all(Array.from({ length: 10 }, () => failure(signIn(db, "owner@bright.test", "wrong", T0))));
+    expect(tries.filter((t) => t === "bad_credentials")).toHaveLength(5);
+    expect(tries.filter((t) => t === "locked")).toHaveLength(5);
+    expect(await failure(signIn(db, "owner@bright.test", "owner-pass-1", minutes(1)))).toBe("locked");
+  });
+
   test("a switched-off academy's people cannot sign in; the admin still can", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
@@ -207,6 +217,18 @@ describe("one-time links", () => {
     expect(await failure(signIn(db, "owner@bright.test", "newpassword1", minutes(6)))).toBeNull();
     expect(await failure(signIn(db, "owner@bright.test", "owner-pass-1", minutes(6)))).toBe("bad_credentials");
     expect(await setPasswordWithToken(db, token, "another-pass-1", minutes(7))).toBeNull();
+  });
+
+  test("setting a password retires the account's other set-password and reset links", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const invite = tokenOf(await issueLink(db, s.teacher.userId, "set_password", T0));
+    const firstReset = tokenOf(await issueLink(db, s.teacher.userId, "password_reset", minutes(1)));
+    const secondReset = tokenOf(await issueLink(db, s.teacher.userId, "password_reset", minutes(2)));
+    expect(await setPasswordWithToken(db, secondReset, "newpassword1", minutes(3))).not.toBeNull();
+    expect(await setPasswordWithToken(db, invite, "takeover-pass-1", minutes(4))).toBeNull();
+    expect(await setPasswordWithToken(db, firstReset, "takeover-pass-2", minutes(4))).toBeNull();
+    expect(await failure(signIn(db, "tom@bright.test", "newpassword1", minutes(5)))).toBeNull();
   });
 
   test("a reset link expires after 30 minutes, and other kinds of link cannot set a password", async () => {
