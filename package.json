@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:local": "tsx scripts/e2e-server.ts",
     "build": "next build",
     "start": "next start",
     "test": "vitest run",
