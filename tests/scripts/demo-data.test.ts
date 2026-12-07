@@ -1,13 +1,18 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
 import { seedDemo } from "../../scripts/demo-data";
 import { assignments, classSessions, courses, courseTeachers, users } from "@/db/schema";
 import { signIn } from "@/services/auth";
+import { enrollStudent } from "@/services/enrollment";
 import { readOutbox } from "@/services/outbox";
-import { getStudentDashboard } from "@/services/student-view";
+import { getCourseForEnrollment, getStudentDashboard } from "@/services/student-view";
 
 const NOW = new Date("2027-01-11T10:00:00Z"); // a Monday
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("seedDemo", () => {
   test("the four demo accounts sign in with pass123, each with its role", async () => {
@@ -30,6 +35,18 @@ describe("seedDemo", () => {
     expect(home.openCourses.map((c) => [c.name, c.schedule, c.priceMinor, c.startDate, c.endDate, c.plan.length])).toEqual([
       ["O Level Chemistry", "Tue & Thu, 7pm", 30000, "2027-01-11", "2027-04-05", 3],
     ]);
+  });
+
+  test("the demo student can enroll straight away with the details already on their account", async () => {
+    vi.stubEnv("DEMO_PAYMENTS", "1");
+    const db = await createTestDb();
+    await seedDemo(db, NOW);
+    const { actor } = await signIn(db, "sma@gmail.com", "pass123", NOW);
+    const [chemistry] = await db.select().from(courses);
+    const { student } = await getCourseForEnrollment(db, actor, chemistry.id, NOW);
+    const details = { name: student.name, phone: student.phone ?? "", dateOfBirth: "2009-05-14" };
+    const result = await enrollStudent(db, actor, chemistry.id, details, { ip: "127.0.0.1", paymentMode: "demo" }, NOW);
+    expect(result.enrolled).toBe(true);
   });
 
   test("Hadi teaches the course: 8 weeks of Tue & Thu classes with the Meet link, and a worksheet due in 5 days at 17:00", async () => {

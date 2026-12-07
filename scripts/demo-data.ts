@@ -34,10 +34,10 @@ export async function seedDemo(db: Db, now: Date = new Date()): Promise<void> {
     .insert(users)
     .values({ ...account, academyId: academy.id, role: "teacher", name: "Hadi", email: "hadi@gmail.com" })
     .returning();
-  // 07700 900xxx is the UK range set aside for fiction.
+  // 020 7946 0xxx is a London range set aside for fiction that the phone check accepts (07700 900xxx is refused).
   const [sma] = await db
     .insert(students)
-    .values({ academyId: academy.id, name: "SMA", email: "sma@gmail.com", phone: "+447700900001", createdAt: now })
+    .values({ academyId: academy.id, name: "SMA", email: "sma@gmail.com", phone: "+442079460001", createdAt: now })
     .returning();
   await db.insert(users).values({ ...account, academyId: academy.id, role: "student", name: "SMA", email: "sma@gmail.com", studentId: sma.id });
 
