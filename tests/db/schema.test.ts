@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { sql } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy } from "../helpers/fixtures";
 import { enrollments, instalments, outbox } from "@/db/schema";
@@ -24,6 +25,16 @@ describe("schema", () => {
     const row = { academyId: s.academy.id, enrollmentId: e.id, number: 1, amountMinor: 100, dueDate: "2027-01-10", status: "due" as const };
     await db.insert(instalments).values(row);
     await expect(db.insert(instalments).values(row)).rejects.toThrow();
+  });
+
+  test("the old parent-details table and class-reminder setting are gone", async () => {
+    const db = await createTestDb();
+    const found = await db.execute(sql`
+      select table_name as name from information_schema.tables where table_schema = 'public' and table_name = 'guardians'
+      union all
+      select column_name from information_schema.columns
+      where table_schema = 'public' and table_name = 'academies' and column_name = 'class_reminders_to'`);
+    expect((found as unknown as { rows: unknown[] }).rows).toEqual([]);
   });
 
   test("outbox key is unique", async () => {

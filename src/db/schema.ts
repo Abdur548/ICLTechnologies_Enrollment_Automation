@@ -21,10 +21,6 @@ export const academies = pgTable("academies", {
   country: text("country").$type<"GB" | "PK" | "AE">().notNull(),
   active: boolean("active").notNull().default(true),
   whatsappEnabled: boolean("whatsapp_enabled").notNull().default(false),
-  classRemindersTo: text("class_reminders_to")
-    .$type<"student_and_guardians" | "guardians_only">()
-    .notNull()
-    .default("student_and_guardians"),
   termsUrl: text("terms_url"),
   createdAt: createdAt(),
 });
@@ -104,17 +100,6 @@ export const assignments = pgTable("assignments", {
   createdAt: createdAt(),
 });
 
-export const guardians = pgTable("guardians", {
-  id: id(),
-  academyId: uuid("academy_id").notNull().references(() => academies.id),
-  studentId: uuid("student_id").notNull().references(() => students.id),
-  name: text("name").notNull(),
-  email: text("email").notNull(),
-  phone: text("phone"),
-  relationship: text("relationship").notNull(),
-  createdAt: createdAt(),
-});
-
 export type EnrollmentStateValue = EnrollmentState;
 
 export const enrollments = pgTable(
@@ -161,7 +146,7 @@ export const consents = pgTable("consents", {
   academyId: uuid("academy_id").notNull().references(() => academies.id),
   enrollmentId: uuid("enrollment_id").notNull().references(() => enrollments.id),
   agreedByName: text("agreed_by_name").notNull(),
-  agreedByRole: text("agreed_by_role").$type<"student" | "guardian">().notNull(),
+  agreedByRole: text("agreed_by_role").$type<"student">().notNull(),
   termsUrl: text("terms_url"),
   agreedAt: ts("agreed_at").notNull(),
   ip: text("ip").notNull(),

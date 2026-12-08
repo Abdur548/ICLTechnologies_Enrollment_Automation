@@ -6,6 +6,7 @@ import { confirmedEnrollment } from "../helpers/flows";
 import { recordInstalmentPayment, setPaused, waiveInstalment } from "@/services/payments";
 import { ForbiddenError, NotFoundError } from "@/services/errors";
 import { readOutbox } from "@/services/outbox";
+import { appUrl } from "@/services/tokens";
 import { enrollments, instalments, users } from "@/db/schema";
 import type { Db } from "@/db/client";
 
@@ -24,6 +25,14 @@ describe("recordInstalmentPayment", () => {
     expect(jobs.filter((j) => j.kind === "welcome")).toHaveLength(1);
     expect(jobs.filter((j) => j.kind === "owner_new_paid").map((j) => j.to)).toEqual([[{ name: "Olivia Owner", role: "owner", email: "owner@bright.test", phone: null }]]);
     expect(await db.select().from(users).where(eq(users.role, "student"))).toHaveLength(1);
+  });
+  test("the welcome message links to the student's dashboard", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { enrollmentId } = await confirmedEnrollment(db, s, NOW);
+    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
+    const jobs = (await readOutbox(db, 0, 100, { settleMs: 0 })).map((r) => r.job);
+    expect(jobs.find((j) => j.kind === "welcome")!.data).toMatchObject({ portalUrl: appUrl("/me") });
   });
   test("the same payment reference twice is a no-op", async () => {
     const db = await createTestDb();

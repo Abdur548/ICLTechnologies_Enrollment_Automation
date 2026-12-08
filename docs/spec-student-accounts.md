@@ -39,7 +39,7 @@ Only students have accounts. The student fills in everything and enters the card
 - **Setting removed:** the academy setting "send reminders to parents only" goes away.
 - **What changes from the core design:** this reverses its "every student under 18 has a guardian" rule for now. A student of any age agrees to the terms, to data use and to automatic charges themselves.
 - **Risk accepted:** under UK rules on children's data, this puts more on the academy's own terms and privacy notice. Guardians can come back later as an add-on.
-- **Data kept:** existing guardian data in the database is kept but not used.
+- **Data dropped:** the unused guardians table and the column behind the reminder setting were removed after this work was merged (migration 0005). [Decided]
 
 ### Demo accounts [Decided]
 

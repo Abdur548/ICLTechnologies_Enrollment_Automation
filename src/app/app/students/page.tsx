@@ -1,12 +1,13 @@
 import { Notice, one, type SearchParams } from "@/components/Notice";
 import { formatDate, formatMoney } from "@/domain/format";
+import type { EnrollmentState } from "@/domain/lifecycle";
 import { requireStaff } from "@/lib/staff";
 import { listCourses } from "@/services/courses";
 import { listStudents } from "@/services/students";
 import { markPaidAction, pauseAction, waiveAction } from "../actions";
 
-const STATE: Record<string, string> = {
-  lead: "Lead", details_submitted: "Details in", confirmed: "Confirmed, awaiting payment", paid: "Paid", enrolled: "Enrolled",
+const STATE: Record<EnrollmentState, string> = {
+  confirmed: "Confirmed, awaiting payment", paid: "Paid", enrolled: "Enrolled",
 };
 
 export default async function StudentsPage({ searchParams }: { searchParams: SearchParams }) {
@@ -15,7 +16,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Sea
   const courseId = one(sp.course) || undefined;
   const onlyAttention = one(sp.attention) === "1";
   const [courses, all] = await Promise.all([listCourses(db, actor), listStudents(db, actor, { courseId })]);
-  const rows = all.filter((r) => r.state !== "lead" && (!onlyAttention || r.needsAttention));
+  const rows = all.filter((r) => !onlyAttention || r.needsAttention);
   const isOwner = actor.role === "owner";
   return (
     <>

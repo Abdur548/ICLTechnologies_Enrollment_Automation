@@ -55,7 +55,8 @@ async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, acade
   const [student] = await tx.select().from(students).where(eq(students.id, studentId));
   const [course] = await tx.select().from(courses).where(eq(courses.id, enrollment.courseId!));
 
-  const portalUrl = appUrl(`/login?academy=${academy.slug}`);
+  // The student's dashboard. A signed-out student is sent to sign in first, then lands there.
+  const portalUrl = appUrl("/me");
   await enqueue(tx, {
     key: `enr:${enrollment.id}:welcome`,
     kind: "welcome",

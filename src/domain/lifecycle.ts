@@ -1,6 +1,7 @@
-export type EnrollmentState = "lead" | "details_submitted" | "confirmed" | "paid" | "enrolled";
+/** confirmed: terms agreed, first payment not made yet; paid: first payment in; enrolled: on the course. */
+export type EnrollmentState = "confirmed" | "paid" | "enrolled";
 
-export type LifecycleEvent = "submit_details" | "confirm" | "first_payment" | "enroll";
+export type LifecycleEvent = "first_payment" | "enroll";
 
 export class InvalidTransitionError extends Error {
   constructor(from: EnrollmentState, event: LifecycleEvent) {
@@ -10,9 +11,6 @@ export class InvalidTransitionError extends Error {
 }
 
 const transitions: Record<string, EnrollmentState> = {
-  "lead:submit_details": "details_submitted",
-  "details_submitted:submit_details": "details_submitted",
-  "details_submitted:confirm": "confirmed",
   "confirmed:first_payment": "paid",
   "paid:enroll": "enrolled",
 };
