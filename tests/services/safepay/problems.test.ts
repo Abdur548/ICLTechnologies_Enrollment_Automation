@@ -383,14 +383,15 @@ describe("paid by hand while the student is on Safepay's page", () => {
     expect((await enrollment()).state).toBe("enrolled");
   });
 
-  test("approved in that moment, with the bank still working on it: the owner waits", async () => {
+  test.each(["QUEUED", "COMPLETE"] as const)("approved in that moment, with the first charge %s but the approval not running yet: the owner waits", async (charge) => {
     await enrolledWith();
     const planId = await openApproval();
     let sub = "";
     fake.intercept = async (method) => {
       if (method !== "DELETE") return;
       fake.intercept = null;
-      sub = fake.approve(planId, "QUEUED");
+      sub = fake.approve(planId, charge);
+      fake.setSubscription(sub, { status: "INCOMPLETE" });
     };
     expect(await failure(byHand(1))).toBe("checkout_open");
     expect(fake.subscription(sub).status).toBe("INCOMPLETE");

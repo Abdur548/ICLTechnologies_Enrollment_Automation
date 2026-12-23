@@ -104,11 +104,14 @@ describe("approving automatic payments", () => {
     expect([...fake.plans.values()].map((p) => [p.trial_period_days, p.archived])).toEqual([[31, true], [30, false]]);
   });
 
-  test("a plan that is closed at Safepay can't be approved any more, so there is a new one", async () => {
+  test.each([
+    ["is closed at Safepay", (id: string) => { fake.plans.get(id)!.archived = true; }], // in its dashboard, or by us when something went wrong half way
+    ["Safepay doesn't know", (id: string) => { fake.plans.delete(id); }],
+  ])("a plan that %s can't be approved any more, so there is a new one", async (_, lose) => {
     await enrolledWith();
     await start();
     const [first] = await myAutopays();
-    fake.plans.get(first.planId)!.archived = true; // in its dashboard, or by us when something went wrong half way
+    lose(first.planId);
     const planId = (await start()).searchParams.get("plan_id")!;
     expect(planId).not.toBe(first.planId);
     expect(fake.plans.get(planId)).toMatchObject({ archived: false });

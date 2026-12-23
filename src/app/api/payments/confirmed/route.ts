@@ -12,7 +12,7 @@ const body = z.object({
 
 /**
  * POST /api/payments/confirmed: a payment service reports a paid instalment. Safe to repeat. 409
- * when the student pays that instalment through Safepay.
+ * when Safepay's automatic payments cover that instalment, or the student is approving them now.
  */
 export async function POST(request: Request) {
   if (!checkApiKey(request, process.env.PAYMENTS_API_KEY)) return unauthorized();

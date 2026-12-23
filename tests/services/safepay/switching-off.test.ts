@@ -258,6 +258,17 @@ describe("leaving Safepay", () => {
   });
 });
 
+test("going back to an account that was used before is a move like any other: a student who is paying holds it up", async () => {
+  await enrolledWith(DEPOSIT);
+  const { publicKey } = (await savedAccount())!;
+  fake.pay((await press()).get("tracker")!);
+  await checkPayments(db, enrollmentId, NOW);
+  await openApproval(); // never finished
+  await moveAway(LATER);
+  await press(after(3), await confirmedEnrollment(db, s, LATER, { studentName: "Zara Ahmed" }));
+  expect(await failure(connectSafepay(db, s.owner, keysOf(fake.replaceKeys(publicKey)), after(3.1)))).toBe("payment_in_progress");
+});
+
 describe("new keys for the same Safepay account", () => {
   test("are saved while automatic payments run, and the payments go on", async () => {
     await enrolledWith();

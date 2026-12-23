@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Db } from "@/db/client";
+import { safepayAccounts } from "@/db/schema";
 import type { PaymentPlan } from "@/domain/instalments";
 import type { Actor } from "@/domain/permissions";
 import { startCheckout } from "@/services/safepay/checkout";
@@ -83,6 +84,19 @@ describe("every change to a student's payments waits its turn", () => {
     await press(after(0.3)); // to approve the rest
     await payByHand(db, s.owner, { enrollmentId, number: 2, how: "paid" }, after(0.4));
     expect(changes()).toBeGreaterThan(5);
+    expect(unlocked()).toEqual([]);
+  });
+
+  test("automatic payments that are over because the owner says so", async () => {
+    await enrolledWith();
+    fake.approve((await press()).get("plan_id")!);
+    await check();
+    const [{ publicKey }] = await db.select().from(safepayAccounts);
+    fake.revoke(publicKey);
+    asked.length = 0;
+    await disconnectSafepay(db, s.owner, after(2), { cancelledThere: true });
+    asked.length = asked.indexOf("end"); // the transaction after it finds nothing left to change
+    expect(changes()).toBe(1);
     expect(unlocked()).toEqual([]);
   });
 });
