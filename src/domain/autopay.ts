@@ -1,0 +1,102 @@
+import { DateTime } from "luxon";
+
+/**
+ * The rules for automatic payments. An autopay is one approval a student gave (or was asked for):
+ * Safepay charges `count` instalments from `firstNumber`, the same amount each month.
+ */
+export type AutopayStatus = "awaiting_approval" | "active" | "failing" | "stopping" | "ended";
+export type AutopayEnd = "completed" | "stopped" | "failed" | "abandoned";
+export type PlanLine = { number: number; amountMinor: number; dueDate: string; status: "due" | "paid" | "waived" };
+export type AutopayRange = { firstNumber: number; count: number; status: AutopayStatus; endReason: AutopayEnd | null };
+export type PaymentStep =
+  | { kind: "pay"; number: number; amountMinor: number }
+  | { kind: "approve"; firstNumber: number; count: number; amountMinor: number; firstDueDate: string };
+export type Phase = "starting" | "running" | "failing" | "failed" | "paused" | "over";
+
+const MAY_STILL_CHARGE: AutopayStatus[] = ["active", "failing", "stopping"];
+
+/** Due instalments Safepay may still charge by itself, so nobody may pay them another way. */
+export function coveredNumbers(plan: PlanLine[], autopays: AutopayRange[]): number[] {
+  const ranges = autopays.filter((a) => MAY_STILL_CHARGE.includes(a.status));
+  return plan
+    .filter((p) => p.status === "due" && ranges.some((a) => p.number >= a.firstNumber && p.number < a.firstNumber + a.count))
+    .map((p) => p.number);
+}
+
+/**
+ * What the student does next, or null when there is nothing for them to do. `plan` is in order.
+ * They approve automatic payments for everything still due when they agreed to them and it is one
+ * run of equal instalments. Once automatic payments were stopped or failed, they pay one at a time.
+ */
+export function nextPaymentStep(plan: PlanLine[], agreed: boolean, autopays: AutopayRange[]): PaymentStep | null {
+  const [first, ...later] = plan.filter((p) => p.status === "due");
+  if (!first || coveredNumbers(plan, autopays).length > 0) return null;
+  const paidOnItsOwn = first.number === 1 && first.amountMinor !== plan[1]?.amountMinor;
+  const oneRun = later.every((p, i) => p.number === first.number + i + 1 && p.amountMinor === first.amountMinor);
+  const gaveUp = autopays.some((a) => a.endReason === "stopped" || a.endReason === "failed");
+  if (paidOnItsOwn || !oneRun || !agreed || gaveUp) return { kind: "pay", number: first.number, amountMinor: first.amountMinor };
+  return { kind: "approve", firstNumber: first.number, count: later.length + 1, amountMinor: first.amountMinor, firstDueDate: first.dueDate };
+}
+
+const PHASES: Record<string, Phase> = {
+  INCOMPLETE: "starting", // until the first charge succeeds
+  TRAILING: "running", // Safepay's spelling of a trial
+  TRIALING: "running",
+  ACTIVE: "running",
+  PAST_DUE: "failing", // Safepay will try again
+  UNPAID: "failed", // Safepay has given up
+  PAUSED: "paused",
+  CANCELED: "over",
+  INCOMPLETE_EXPIRED: "over",
+  ENDED: "over",
+};
+
+/** A status we don't know counts as running: its instalments stay covered, so nobody pays them twice. */
+export function phaseOf(safepayStatus: string): Phase {
+  return PHASES[safepayStatus] ?? "running";
+}
+
+/** Safepay starts charging after a trial of whole days. */
+export function trialDaysUntil(firstDueDate: string, today: string): number {
+  const days = DateTime.fromISO(firstDueDate, { zone: "UTC" }).diff(DateTime.fromISO(today, { zone: "UTC" }), "days").days;
+  return Math.max(0, Math.round(days));
+}
+
+const DAILY = 24 * 60;
+const DAY_MS = DAILY * 60_000;
+
+/**
+ * How often the regular check asks Safepay about an autopay: 0 means every run, null means no more.
+ * For a day after a student was sent to Safepay its page may still be open in a tab, whatever has
+ * happened to the autopay since.
+ */
+export function minutesBetweenChecks(
+  a: { status: AutopayStatus; nextChargeOn: string | null; openedAt: Date; endedAt: Date | null }, now: Date, today: string,
+): number | null {
+  const daysSince = (date: Date) => (now.getTime() - date.getTime()) / DAY_MS;
+  if (a.status === "failing" || a.status === "stopping") return 0;
+  if (a.status === "active") {
+    const tomorrow = DateTime.fromISO(today, { zone: "UTC" }).plus({ days: 1 }).toISODate()!;
+    return a.nextChargeOn === null || a.nextChargeOn <= tomorrow ? 0 : DAILY;
+  }
+  if (daysSince(a.openedAt) < 1) return 0;
+  const since = a.status === "ended" ? a.endedAt : a.openedAt;
+  return since && daysSince(since) < 7 ? DAILY : null;
+}
+
+/** How an autopay reads to the student and the owner. Null when there is nothing to say about it. */
+export function autopayLabel(
+  a: { status: AutopayStatus; endReason: AutopayEnd | null; safepayStatus: string | null },
+): { text: string; tone: "ok" | "warn" | "bad" | "" } | null {
+  if (a.status === "active") return { text: "Automatic payments on", tone: "ok" };
+  if (a.status === "failing") {
+    return a.safepayStatus === "PAUSED"
+      ? { text: "Automatic payments paused in Safepay", tone: "warn" }
+      : { text: "Automatic payment failed", tone: "bad" };
+  }
+  if (a.status === "stopping") return { text: "Stopping automatic payments", tone: "warn" };
+  if (a.status === "ended" && a.endReason === "stopped") return { text: "Automatic payments stopped", tone: "warn" };
+  if (a.status === "ended" && a.endReason === "failed") return { text: "Automatic payments failed", tone: "bad" };
+  if (a.status === "ended" && a.endReason === "completed") return { text: "All automatic payments made", tone: "ok" };
+  return null;
+}
