@@ -101,6 +101,8 @@ describe("subscriptions", () => {
     const gaveUp = fake.approve(await plan());
     fake.charge(gaveUp, "FAILED");
     expect((await api.stopSubscription(gaveUp)).status).toBe("PAUSED");
+    expect((await api.stopSubscription(running)).status).toBe("CANCELED"); // stopped already, which is what we want
+    expect((await api.stopSubscription(gaveUp)).status).toBe("PAUSED");
     expect(fake.subscription(gaveUp)).toEqual({ status: "PAUSED", voided: true });
   });
   test("its charges, oldest first, with why one failed", async () => {

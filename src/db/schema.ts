@@ -217,7 +217,7 @@ export const safepayPayments = pgTable(
     enrollmentId: uuid("enrollment_id").notNull().references(() => enrollments.id),
     /** Null for a one-off payment. */
     autopayId: uuid("autopay_id").references(() => autopays.id),
-    /** The instalment it is for. Null when it settled none. */
+    /** The instalment it is for. Null for an automatic charge that settled none. */
     number: integer("number"),
     amountMinor: integer("amount_minor").notNull(),
     status: text("status").$type<"open" | "applied" | "extra" | "mismatch" | "abandoned">().notNull(),

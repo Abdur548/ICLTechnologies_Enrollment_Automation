@@ -1,6 +1,7 @@
 export type MessageKind =
   | "payment_request"
   | "payment_received"
+  | "autopay_failed"
   | "instalment_reminder"
   | "instalment_overdue"
   | "welcome"
@@ -9,6 +10,7 @@ export type MessageKind =
   | "enroll_nudge"
   | "owner_new_paid"
   | "owner_overdue"
+  | "owner_payment_problem"
   | "owner_weekly"
   | "verify_email"
   | "set_password"
@@ -36,7 +38,8 @@ export type MessageJob = {
 export type StudentContact = { name: string; email: string | null; phone: string | null; dateOfBirth: string | null };
 
 const STUDENT_KINDS: MessageKind[] = [
-  "payment_request", "payment_received", "instalment_reminder", "instalment_overdue", "welcome", "class_reminder", "assignment_reminder", "enroll_nudge",
+  "payment_request", "payment_received", "autopay_failed", "instalment_reminder", "instalment_overdue", "welcome", "class_reminder",
+  "assignment_reminder", "enroll_nudge",
 ];
 
 /**

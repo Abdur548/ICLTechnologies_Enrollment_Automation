@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { getDb } from "@/db/client";
 import { badRequest, checkApiKey, unauthorized } from "@/lib/api-key";
-import { NotFoundError } from "@/services/errors";
+import { NotFoundError, ValidationError } from "@/services/errors";
 import { recordInstalmentPayment } from "@/services/payments";
 
 const body = z.object({
@@ -10,7 +10,10 @@ const body = z.object({
   externalRef: z.string().min(1),
 });
 
-/** POST /api/payments/confirmed: the payment service reports a paid instalment. Safe to repeat. */
+/**
+ * POST /api/payments/confirmed: a payment service reports a paid instalment. Safe to repeat. 409
+ * when the student pays that instalment through Safepay.
+ */
 export async function POST(request: Request) {
   if (!checkApiKey(request, process.env.PAYMENTS_API_KEY)) return unauthorized();
   const parsed = body.safeParse(await request.json().catch(() => null));
@@ -20,6 +23,7 @@ export async function POST(request: Request) {
     return Response.json(await recordInstalmentPayment(getDb(), "payment_service", { enrollmentId, number: instalmentNumber, externalRef }));
   } catch (e) {
     if (e instanceof NotFoundError) return Response.json({ error: "not_found" }, { status: 404 });
+    if (e instanceof ValidationError) return Response.json({ error: e.code }, { status: 409 });
     throw e;
   }
 }

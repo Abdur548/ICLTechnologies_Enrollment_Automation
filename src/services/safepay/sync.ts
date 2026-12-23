@@ -3,14 +3,12 @@ import type { Db } from "@/db/client";
 import { autopays, enrollments, instalments, safepayPayments } from "@/db/schema";
 import { phaseOf } from "@/domain/autopay";
 import { addMonths } from "@/domain/instalments";
-import { channelsFor } from "@/domain/messages";
 import { todayIn } from "@/domain/people";
-import { enqueue } from "../outbox";
 import { lockEnrollment, recordInstalmentPayment } from "../payments";
-import { studentRecipients } from "../recipients";
 import { openedWith, safepayAccountOf, type SafepayAccount } from "./accounts";
 import type { SafepayCharge, SafepayPayment, SafepaySubscription } from "./client";
 import { loadPayments, type EnrollmentPayments } from "./load";
+import { reportingRejectedKeys, tellAutopayFailed, tellOwnersOfProblem, tellPaymentReceived } from "./notices";
 
 export type PaymentCheck = {
   /** Something the student started isn't settled yet. */
@@ -28,8 +26,15 @@ type Payment = typeof safepayPayments.$inferSelect;
 /** An approval as Safepay knows it, with everything it has charged. */
 type Approval = SafepaySubscription & { charges: SafepayCharge[] };
 type Answers = { payments: Map<string, SafepayPayment>; approvals: Map<string, Approval[]> };
-/** One check, inside its transaction. */
-type Check = { tx: Db; p: EnrollmentPayments; account: SafepayAccount; now: Date; outcome: PaymentCheck };
+type Found = {
+  outcome: PaymentCheck;
+  /** Subscriptions that have to stop at Safepay. */
+  stop: string[];
+  /** Those among them that were running and that nobody needed. */
+  unneeded: string[];
+};
+/** One look, inside its transaction. `stopped`: what the first look found unneeded, now that we have tried to stop it. */
+type Look = { tx: Db; p: EnrollmentPayments; account: SafepayAccount; now: Date; found: Found; stopped: string[] | null };
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 1440 * MINUTE_MS;
@@ -42,31 +47,47 @@ const OVER = ["TRACKER_CANCELLED", "TRACKER_EXPIRED", "TRACKER_VOIDED", "TRACKER
 /**
  * Ask Safepay what became of everything this student started, and record it. This is the only way
  * a card payment ever reaches an instalment. It is safe to run at any time, twice, or from two
- * places at once. When Safepay can't be asked it throws a SafepayError and records nothing.
+ * places at once. Subscriptions that shouldn't go on are stopped. When Safepay can't be asked it
+ * throws a SafepayError and records nothing.
  *
  * `include` is a payment's ref or an autopay's id, to be checked however old it is.
  */
 export async function checkPayments(db: Db, enrollmentId: string, now: Date = new Date(), opts: { include?: string } = {}): Promise<PaymentCheck> {
-  const outcome: PaymentCheck = { pending: false, declined: false, processing: false, unstarted: [] };
-  const known = await loadPayments(db, enrollmentId);
-  const account = await safepayAccountOf(db, known.academy.id);
-  if (!account) return outcome;
+  const { academy } = await loadPayments(db, enrollmentId);
+  const account = await safepayAccountOf(db, academy.id);
+  if (!account) return nothing();
+  return reportingRejectedKeys(db, academy, now, async () => {
+    const first = await look(db, account, enrollmentId, now, opts.include, null);
+    if (first.stop.length === 0) return first.outcome;
+    let refusal: unknown = null;
+    for (const id of first.stop) await account.api.stopSubscription(id).catch((e: unknown) => { refusal ??= e; });
+    // Look again, to see that they have stopped and to pick up a charge made at the last moment.
+    const { outcome } = await look(db, account, enrollmentId, now, opts.include, first.unneeded);
+    if (refusal) throw refusal;
+    return { ...outcome, declined: first.outcome.declined || outcome.declined };
+  });
+}
+
+const nothing = (): PaymentCheck => ({ pending: false, declined: false, processing: false, unstarted: [] });
+
+async function look(db: Db, account: SafepayAccount, enrollmentId: string, now: Date, include: string | undefined, stopped: string[] | null): Promise<Found> {
   await db.update(enrollments).set({ safepayCheckedAt: now })
     .where(and(eq(enrollments.id, enrollmentId), or(isNull(enrollments.safepayCheckedAt), lt(enrollments.safepayCheckedAt, now))));
-  const answers = await askSafepay(account, known, now, opts.include);
+  const answers = await askSafepay(account, await loadPayments(db, enrollmentId), now, include);
 
+  const found: Found = { outcome: nothing(), stop: [], unneeded: [] };
   const justApproved = await db.transaction(async (tx) => {
     await lockEnrollment(tx, enrollmentId);
     const p = await loadPayments(tx, enrollmentId); // again: another check may have finished since
-    const check: Check = { tx, p, account, now, outcome };
+    const current: Look = { tx, p, account, now, found, stopped };
     for (const payment of p.payments) {
       const answer = answers.payments.get(payment.ref);
-      if (answer) await recordPayment(check, payment, answer);
+      if (answer) await recordPayment(current, payment, answer);
     }
     const approved: Autopay[] = [];
     for (const autopay of p.autopays) {
       const approvals = answers.approvals.get(autopay.id);
-      if (approvals && (await recordApproval(check, autopay, approvals)) && !autopay.subscriptionId) approved.push(autopay);
+      if (approvals && (await recordApprovals(current, autopay, approvals)) && !autopay.subscriptionId) approved.push(autopay);
     }
     return approved;
   });
@@ -75,7 +96,7 @@ export async function checkPayments(db: Db, enrollmentId: string, now: Date = ne
   for (const { planId } of justApproved) {
     await account.api.archivePlan(planId).catch((e: unknown) => console.error(`${planId} could not be closed`, e));
   }
-  return outcome;
+  return found;
 }
 
 /** What Safepay says now about each payment and approval that could still change. */
@@ -100,13 +121,14 @@ async function askSafepay(account: SafepayAccount, p: EnrollmentPayments, now: D
 }
 
 /** A one-off payment: record it once Safepay has the money, or give it up. */
-async function recordPayment(check: Check, payment: Payment, answer: SafepayPayment): Promise<void> {
-  const { tx, account, now, outcome } = check;
+async function recordPayment({ tx, p, account, now, found: { outcome } }: Look, payment: Payment, answer: SafepayPayment): Promise<void> {
   if (payment.status !== "open" && payment.status !== "abandoned") return; // already recorded
   const save = (values: Partial<Payment>) => tx.update(safepayPayments).set(values).where(eq(safepayPayments.ref, payment.ref));
   if (answer.state === PAID) {
     const right = answer.publicKey === account.publicKey && answer.currency === "PKR" && answer.amountMinor === payment.amountMinor;
-    await save({ status: right ? await settle(check, { ...answer, number: payment.number, at: now }) : "mismatch", paidAt: now });
+    const status = right ? await settle(tx, p, { ref: payment.ref, number: payment.number!, amountMinor: payment.amountMinor, at: now }) : "mismatch";
+    await save({ status, paidAt: now });
+    await reportUnlessApplied(tx, p, status, { ...answer, reference: payment.ref }, now);
   } else if (payment.status === "open") {
     if (OVER.includes(answer.state) || now.getTime() - payment.openedAt.getTime() > DAY_MS) {
       await save({ status: "abandoned" });
@@ -118,39 +140,37 @@ async function recordPayment(check: Check, payment: Payment, answer: SafepayPaym
   }
 }
 
-/** Automatic payments: record what was charged, and what will be. True once Safepay has an approval that went through. */
-async function recordApproval(check: Check, autopay: Autopay, approvals: Approval[]): Promise<boolean> {
-  const { tx, p, now } = check;
-  if (autopay.endReason === "abandoned") return false;
-  const kept = approvals.find((a) => (autopay.subscriptionId ? a.id === autopay.subscriptionId : wentThrough(a)));
-  if (!kept) {
-    if (autopay.status === "awaiting_approval") stillStarting(check, approvals);
+/**
+ * Automatic payments. The first approval that went through is the one we keep: record what it
+ * charged, and follow it. Any other would charge the student twice. True when there is one we keep.
+ */
+async function recordApprovals(current: Look, autopay: Autopay, approvals: Approval[]): Promise<boolean> {
+  const { tx, p, now } = current;
+  const kept = autopay.endReason === "abandoned"
+    ? undefined
+    : approvals.find((a) => (autopay.subscriptionId ? a.id === autopay.subscriptionId : wentThrough(a)));
+  if (!kept && autopay.status === "awaiting_approval") {
+    stillStarting(current, approvals);
     return false;
   }
-  if (!autopay.subscriptionId) await tx.update(autopays).set({ subscriptionId: kept.id }).where(eq(autopays.id, autopay.id));
-
-  const recorded = new Set(p.payments.map((x) => x.ref));
-  for (const charge of kept.charges.filter((c) => c.status === "COMPLETE" && !recorded.has(c.ref))) {
-    const right = charge.currency === "PKR" && charge.amountMinor === autopay.amountMinor;
-    const number = right ? ((await stillDue(tx, autopay))[0]?.number ?? null) : null;
-    const status = right ? await settle(check, { ...charge, number }) : "mismatch";
-    await tx.insert(safepayPayments).values({
-      ref: charge.ref, academyId: p.academy.id, enrollmentId: p.enrollment.id, autopayId: autopay.id, number: status === "applied" ? number : null,
-      amountMinor: charge.amountMinor, status, openedAt: charge.at, paidAt: charge.at,
-    });
+  if (kept) {
+    if (!autopay.subscriptionId) await tx.update(autopays).set({ subscriptionId: kept.id }).where(eq(autopays.id, autopay.id));
+    await recordCharges(current, autopay, kept);
+    const newerCheck = p.enrollment.safepayCheckedAt !== null && p.enrollment.safepayCheckedAt > now;
+    if (autopay.status !== "ended" && !newerCheck) await follow(current, autopay, kept);
   }
-
-  const newerCheck = p.enrollment.safepayCheckedAt !== null && p.enrollment.safepayCheckedAt > now;
-  if (autopay.status !== "ended" && !newerCheck) await follow(check, autopay, kept);
-  return true;
+  for (const other of approvals) if (other !== kept) await turnAway(current, autopay, other);
+  return kept !== undefined;
 }
 
 /** An approval counts once it is under way. A first charge can also show up before Safepay updates the approval itself. */
 const wentThrough = (a: Approval) =>
-  ["running", "failing", "failed", "paused"].includes(phaseOf(a.status)) || a.charges.some((c) => c.status === "COMPLETE");
+  ["running", "failing", "failed", "paused"].includes(phaseOf(a.status)) || charged(a).length > 0;
+const charged = (a: Approval) => a.charges.filter((c) => c.status === "COMPLETE");
+const hasStopped = (a: Approval) => ["over", "paused"].includes(phaseOf(a.status));
 
 /** Approvals Safepay has, but no first charge that worked. The latest one is what the student last tried. */
-function stillStarting({ now, outcome }: Check, approvals: Approval[]): void {
+function stillStarting({ now, found: { outcome } }: Look, approvals: Approval[]): void {
   outcome.pending = true;
   const starting = approvals.filter((a) => phaseOf(a.status) === "starting");
   // Safepay may already have planned a retry for tomorrow. Only a charge that is due by now is on its way.
@@ -160,19 +180,64 @@ function stillStarting({ now, outcome }: Check, approvals: Approval[]): void {
   outcome.unstarted.push(...starting.filter((a) => !onItsWay(a)).map((a) => a.id));
 }
 
-/** Bring automatic payments and the dates they will be charged into line with Safepay. */
-async function follow({ tx, p, now }: Check, autopay: Autopay, kept: Approval): Promise<void> {
+/** The nth charge pays the nth instalment of the range. If somebody paid that one by hand meanwhile, the charge is extra. */
+async function recordCharges(current: Look, autopay: Autopay, kept: Approval): Promise<void> {
+  const { tx, p, now } = current;
+  const asAgreed = charged(kept).filter((c) => c.currency === "PKR" && c.amountMinor === autopay.amountMinor);
+  for (const charge of charged(kept).filter((c) => !isRecorded(p, c))) {
+    const n = asAgreed.indexOf(charge);
+    const number = n >= 0 && n < autopay.count ? autopay.firstNumber + n : null;
+    const status = n < 0 ? "mismatch" : number === null ? "extra" : await settle(tx, p, { ...charge, number });
+    await keep(current, autopay, charge, status, status === "applied" ? number : null);
+    await reportUnlessApplied(tx, p, status, { ...charge, reference: charge.ref }, now);
+  }
+}
+
+/** An approval nobody needs: stop it, and put any money it took in front of the owner. */
+async function turnAway(current: Look, autopay: Autopay, other: Approval): Promise<void> {
+  const { tx, p, now, found, stopped } = current;
+  for (const charge of charged(other).filter((c) => !isRecorded(p, c))) {
+    await keep(current, autopay, charge, "extra", null);
+    await reportUnlessApplied(tx, p, "extra", { ...charge, reference: charge.ref }, now);
+  }
+  if (!hasStopped(other)) {
+    found.stop.push(other.id);
+    if (phaseOf(other.status) !== "starting") found.unneeded.push(other.id);
+  } else if (stopped?.includes(other.id) && charged(other).length === 0) {
+    await tellOwnersOfProblem(tx, p, "duplicate_stopped", { reference: other.id, amountMinor: autopay.amountMinor }, now);
+  }
+}
+
+/** Bring automatic payments, and the dates they will be charged, into line with Safepay. */
+async function follow({ tx, p, now, found, stopped }: Look, autopay: Autopay, kept: Approval): Promise<void> {
   const due = await stillDue(tx, autopay);
   const phase = phaseOf(kept.status);
+  const stopping = autopay.status === "stopping";
   const save = (values: Partial<Autopay>) => tx.update(autopays).set({ safepayStatus: kept.status, ...values }).where(eq(autopays.id, autopay.id));
-  if (phase === "over") {
-    await save({ status: "ended", endReason: due.length > 0 ? "stopped" : "completed", endedAt: now, nextChargeOn: null });
-  } else if (phase === "failing") {
-    await save({ status: "failing" });
+  const lastFailure = kept.charges.filter((c) => ["RETRY", "FAILED"].includes(c.status)).at(-1)?.failure ?? null;
+
+  if (phase === "over" || (phase === "paused" && stopping)) {
+    const endReason = due.length === 0 ? "completed" : stopping ? autopay.endReason : "stopped";
+    await save({ status: "ended", endReason, endedAt: now, nextChargeOn: null });
+    if (endReason === "failed") await tellAutopayFailed(tx, p, autopay, due[0], false, now);
+  } else if (stopping) {
+    await save({});
+    found.stop.push(kept.id);
+    if (stopped && now.getTime() - autopay.stopRequestedAt!.getTime() > DAY_MS) {
+      await tellOwnersOfProblem(tx, p, "stop_unconfirmed", { reference: kept.id, amountMinor: autopay.amountMinor }, now);
+    }
+  } else if (due.length === 0 || phase === "failed") {
+    // Nothing left to pay, or Safepay has given up. Either way it must never charge again.
+    await save({ status: "stopping", endReason: due.length === 0 ? "completed" : "failed", stopRequestedAt: now, lastFailure });
+    found.stop.push(kept.id);
+  } else if (phase === "failing" || phase === "paused") {
+    // Paused by somebody else, it could go on at any time, so nobody may pay by hand meanwhile.
+    await save({ status: "failing", lastFailure });
+    if (phase === "failing") await tellAutopayFailed(tx, p, autopay, due[0], true, now);
   } else {
     // Safepay's period ends a second before the next charge, so look at the date a minute later.
     const nextChargeOn = kept.nextChargeAt && todayIn(p.academy.timeZone, new Date(kept.nextChargeAt.getTime() + MINUTE_MS));
-    await save({ status: "active", nextChargeOn });
+    await save({ status: "active", nextChargeOn, lastFailure: null });
     if (!nextChargeOn) return;
     for (const [i, line] of due.entries()) {
       await tx.update(instalments).set({ dueDate: addMonths(nextChargeOn, i) }).where(eq(instalments.id, line.id));
@@ -187,22 +252,26 @@ const stillDue = (tx: Db, autopay: Autopay) =>
     gte(instalments.number, autopay.firstNumber), lt(instalments.number, autopay.firstNumber + autopay.count),
   )).orderBy(asc(instalments.number));
 
-/** Put money Safepay has taken on its instalment, and tell the student. "extra": there is no such instalment left to pay. */
-async function settle({ tx, p }: Check, paid: { ref: string; number: number | null; amountMinor: number; at: Date }): Promise<"applied" | "extra"> {
-  if (paid.number === null) return "extra";
+/** Put money Safepay has taken on its instalment, and tell the student. "extra": somebody had settled that instalment already. */
+async function settle(tx: Db, p: EnrollmentPayments, paid: { ref: string; number: number; amountMinor: number; at: Date }): Promise<"applied" | "extra"> {
   const { alreadyPaid } = await recordInstalmentPayment(tx, "safepay", { enrollmentId: p.enrollment.id, number: paid.number, externalRef: paid.ref }, paid.at);
   if (alreadyPaid) return "extra";
-  await enqueue(tx, {
-    key: `pay:${paid.ref}`,
-    kind: "payment_received",
-    academyId: p.academy.id,
-    sendAt: paid.at.toISOString(),
-    to: await studentRecipients(tx, p.student.id),
-    channels: channelsFor("payment_received", p.academy),
-    data: {
-      studentName: p.student.name, courseName: p.course.name, number: paid.number, instalmentCount: p.plan.length,
-      amountMinor: paid.amountMinor, currency: p.academy.currency, paidOn: todayIn(p.academy.timeZone, paid.at),
-    },
-  });
+  await tellPaymentReceived(tx, p, paid);
   return "applied";
+}
+
+const isRecorded = (p: EnrollmentPayments, charge: SafepayCharge) => p.payments.some((x) => x.ref === charge.ref);
+
+async function keep({ tx, p }: Look, autopay: Autopay, charge: SafepayCharge, status: Payment["status"], number: number | null): Promise<void> {
+  await tx.insert(safepayPayments).values({
+    ref: charge.ref, academyId: p.academy.id, enrollmentId: p.enrollment.id, autopayId: autopay.id, number, amountMinor: charge.amountMinor,
+    status, openedAt: charge.at, paidAt: charge.at,
+  });
+}
+
+/** Money that settled nothing: only the owner can give it back. */
+async function reportUnlessApplied(
+  tx: Db, p: EnrollmentPayments, status: "applied" | "extra" | "mismatch", money: { reference: string; amountMinor: number; currency: string }, now: Date,
+): Promise<void> {
+  if (status !== "applied") await tellOwnersOfProblem(tx, p, status === "extra" ? "paid_twice" : "wrong_amount", money, now);
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { phaseOf } from "@/domain/autopay";
 import { safepayHosts, testIntervalMinutes, type SafepayEnv } from "./config";
 
 /**
@@ -208,6 +209,8 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
         await call(anything, "POST", `${subscriptionPath(id)}/cancel`, {});
       } catch (e) {
         if (!(e instanceof SafepayError) || e.status !== 406) throw e;
+        const current = await getSubscription(id);
+        if (["over", "paused"].includes(phaseOf(current.status))) return current; // stopped already
         await call(anything, "PUT", subscriptionPath(id), { pause_collection: { payment_collection_behavior: "MARK_VOID" } });
       }
       return getSubscription(id);

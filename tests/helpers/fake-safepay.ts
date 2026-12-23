@@ -28,6 +28,8 @@ const refused = (status: number, ...errors: string[]) => answer(status, { data: 
  */
 export class FakeSafepay {
   fault: "none" | "unreachable" | number = "none";
+  /** Runs before each call is answered: what else happens at that moment, or another answer altogether. */
+  intercept: ((method: string, path: string) => Promise<Response | void>) | null = null;
   /** Answers a new plan with this many cycles instead of the number asked for. */
   forceCycles: number | null = null;
   readonly requests: { method: string; path: string; body: unknown }[] = [];
@@ -122,6 +124,8 @@ export class FakeSafepay {
     this.requests.push({ method, path: url.pathname + url.search, body });
     if (this.fault === "unreachable") throw new TypeError("fetch failed");
     if (typeof this.fault === "number") return answer(this.fault, { error: "something went wrong" });
+    const instead = await this.intercept?.(method, url.pathname);
+    if (instead) return instead;
     const owner = this.accounts.get(new Headers(init?.headers).get("x-sfpy-merchant-secret") ?? "");
     if (!owner) return refused(401, "unauthorized", "strategies/secret: could not fetch client, error: Resource with this identifier not found");
     return this.route(method, url, body, owner);

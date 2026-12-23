@@ -11,6 +11,7 @@ import {
   assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt,
 } from "@/domain/reminders";
 import { DEFAULT_REMINDERS } from "@/domain/settings";
+import { ownerRecipients } from "./recipients";
 import { appUrl } from "./tokens";
 
 /** How far ahead to look for classes and deadlines; reminder offsets longer than this are not sent. */
@@ -47,8 +48,7 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
 
   const courseRows = await db.select().from(courses).where(eq(courses.academyId, academy.id));
   const courseById = new Map(courseRows.map((c) => [c.id, c]));
-  const owners = (await db.select().from(users).where(and(eq(users.academyId, academy.id), eq(users.role, "owner"))))
-    .map((o): Recipient => ({ name: o.name, role: "owner", email: o.email, phone: null }));
+  const owners = await ownerRecipients(db, academy.id);
 
   // Students with live enrollments.
   const active = await db

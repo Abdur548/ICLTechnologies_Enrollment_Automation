@@ -1,14 +1,14 @@
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq, gt, ne } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { academies, courses, enrollments, instalments, students, users } from "@/db/schema";
+import { academies, autopays, courses, enrollments, instalments, students } from "@/db/schema";
 import { dueFromFirstPayment } from "@/domain/instalments";
 import { nextState } from "@/domain/lifecycle";
 import { channelsFor } from "@/domain/messages";
 import { todayIn } from "@/domain/people";
 import { can, type Action, type Actor } from "@/domain/permissions";
-import { ForbiddenError, NotFoundError } from "./errors";
+import { ForbiddenError, NotFoundError, ValidationError } from "./errors";
 import { enqueue } from "./outbox";
-import { studentRecipients } from "./recipients";
+import { ownerRecipients, studentRecipients } from "./recipients";
 import { appUrl } from "./tokens";
 
 /** "safepay": our own check of Safepay's API, the only one that may record a card payment there. */
@@ -72,17 +72,26 @@ async function enroll(tx: Db, enrollment: typeof enrollments.$inferSelect, acade
     channels: channelsFor("welcome", academy),
     data: { studentName: student.name, courseName: course.name, academyName: academy.name, portalUrl },
   });
-  const owners = await tx.select().from(users).where(and(eq(users.academyId, academy.id), eq(users.role, "owner")));
   await enqueue(tx, {
     key: `enr:${enrollment.id}:owner_new_paid`,
     kind: "owner_new_paid",
     academyId: academy.id,
     sendAt: now.toISOString(),
-    to: owners.map((o) => ({ name: o.name, role: "owner" as const, email: o.email, phone: null })),
+    to: await ownerRecipients(tx, academy.id),
     channels: channelsFor("owner_new_paid", academy),
     data: { studentName: student.name, courseName: course.name },
   });
   return true;
+}
+
+export const checkoutOpen = () => new ValidationError("checkout_open", "The student is setting up this payment right now. Try again in a minute.");
+
+/** Nobody else takes an instalment that Safepay may still charge, or that the student is arranging with Safepay right now. */
+async function refuseIfAutomatic(tx: Db, enrollmentId: string, number: number): Promise<void> {
+  const [live] = await tx.select().from(autopays).where(and(eq(autopays.enrollmentId, enrollmentId), ne(autopays.status, "ended")));
+  if (!live || number < live.firstNumber || number >= live.firstNumber + live.count) return;
+  if (live.status === "awaiting_approval") throw checkoutOpen();
+  throw new ValidationError("autopay_covers", "Automatic payments cover this instalment. Stop them first.");
 }
 
 async function settle(
@@ -91,6 +100,7 @@ async function settle(
   const { enrollment, academy } = await loadEnrollmentFor(db, by, input.enrollmentId, "payments.mark");
   const unchanged = { alreadyPaid: true, enrolledNow: false };
   return db.transaction(async (tx) => {
+    await lockEnrollment(tx, enrollment.id);
     if (input.externalRef) {
       const [seen] = await tx.select({ id: instalments.id }).from(instalments).where(eq(instalments.externalRef, input.externalRef));
       if (seen) return unchanged;
@@ -100,15 +110,15 @@ async function settle(
       .from(instalments)
       .where(and(eq(instalments.enrollmentId, enrollment.id), eq(instalments.number, input.number)));
     if (!inst) throw new NotFoundError("No such instalment");
-    const [updated] = await tx
+    if (inst.status !== "due") return unchanged;
+    if (by !== "safepay") await refuseIfAutomatic(tx, enrollment.id, input.number);
+    await tx
       .update(instalments)
       .set({
         status, paidAt: now, externalRef: input.externalRef ?? null,
         markedByUserId: typeof by === "string" ? null : by.userId,
       })
-      .where(and(eq(instalments.id, inst.id), eq(instalments.status, "due")))
-      .returning({ id: instalments.id });
-    if (!updated) return unchanged;
+      .where(eq(instalments.id, inst.id));
     const enrolledNow = input.number === 1 && enrollment.state === "confirmed" ? await enroll(tx, enrollment, academy, now) : false;
     return { alreadyPaid: false, enrolledNow };
   });
@@ -125,8 +135,8 @@ export function recordInstalmentPayment(
 }
 
 /** The owner decides an instalment need not be paid. Waiving the first one enrolls the student. */
-export async function waiveInstalment(db: Db, actor: Actor, enrollmentId: string, number: number, now: Date = new Date()): Promise<void> {
-  await settle(db, actor, { enrollmentId, number }, "waived", now);
+export function waiveInstalment(db: Db, actor: Actor, enrollmentId: string, number: number, now: Date = new Date()) {
+  return settle(db, actor, { enrollmentId, number }, "waived", now);
 }
 
 export async function setPaused(db: Db, actor: Actor, enrollmentId: string, paused: boolean): Promise<void> {
