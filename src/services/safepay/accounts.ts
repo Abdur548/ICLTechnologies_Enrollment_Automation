@@ -19,7 +19,7 @@ export type SafepayAccount = { publicKey: string; webhookSecret: string | null; 
 export const openedWith = (account: SafepayAccount, row: { openedAt: Date }) => row.openedAt >= account.connectedAt;
 
 /** The Safepay this site uses. Null when card payments are off here, or there is no key to protect secrets with. */
-const siteEnv = (): SafepayEnv | null => (canKeepSecrets() ? safepayEnv() : null);
+export const siteEnv = (): SafepayEnv | null => (canKeepSecrets() ? safepayEnv() : null);
 
 function requireOwner(actor: Actor): string {
   if (actor.role !== "owner") throw new ForbiddenError("Only the owner can do this");

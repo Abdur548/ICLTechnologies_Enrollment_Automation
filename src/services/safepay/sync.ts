@@ -1,11 +1,11 @@
-import { and, asc, eq, gte, isNull, lt, or } from "drizzle-orm";
+import { and, asc, eq, gte, isNull, lt, ne, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { autopays, enrollments, instalments, safepayPayments } from "@/db/schema";
-import { phaseOf } from "@/domain/autopay";
+import { academies, autopays, enrollments, instalments, safepayAccounts, safepayPayments } from "@/db/schema";
+import { minutesBetweenChecks, phaseOf } from "@/domain/autopay";
 import { addMonths } from "@/domain/instalments";
 import { todayIn } from "@/domain/people";
 import { lockEnrollment, recordInstalmentPayment } from "../payments";
-import { openedWith, safepayAccountOf, type SafepayAccount } from "./accounts";
+import { openedWith, safepayAccountOf, siteEnv, type SafepayAccount } from "./accounts";
 import type { SafepayCharge, SafepayPayment, SafepaySubscription } from "./client";
 import { loadPayments, type EnrollmentPayments } from "./load";
 import { reportingRejectedKeys, tellAutopayFailed, tellOwnersOfProblem, tellPaymentReceived } from "./notices";
@@ -69,6 +69,59 @@ export async function checkPayments(db: Db, enrollmentId: string, now: Date = ne
 }
 
 const nothing = (): PaymentCheck => ({ pending: false, declined: false, processing: false, unstarted: [] });
+
+/** How many students to ask Safepay about at the same time. */
+const AT_ONCE = 5;
+
+/**
+ * The regular check: ask Safepay about everybody whose payments may have changed, whoever has
+ * waited longest first. Nothing new starts once `budgetMs` has passed; the rest wait for the next
+ * run. One check that fails doesn't stop the others.
+ */
+export async function checkDuePayments(db: Db, now: Date, budgetMs = 20_000): Promise<{ checked: number; failed: number }> {
+  const startedAt = performance.now();
+  const waiting = await dueForACheck(db, now);
+  const done = { checked: 0, failed: 0 };
+  async function checkOneAfterAnother() {
+    while (waiting.length > 0 && performance.now() - startedAt < budgetMs) {
+      const enrollmentId = waiting.shift()!;
+      try {
+        await checkPayments(db, enrollmentId, now);
+        done.checked += 1;
+      } catch (e) {
+        done.failed += 1;
+        console.error(`The payments of enrollment ${enrollmentId} could not be checked`, e);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: AT_ONCE }, checkOneAfterAnother));
+  return done;
+}
+
+/** Enrollments with something at Safepay to ask about now. An academy that is switched off still has to hear what was charged. */
+async function dueForACheck(db: Db, now: Date): Promise<string[]> {
+  const env = siteEnv();
+  if (!env) return [];
+  // Only what was started with the Safepay account the academy uses now: we can't ask about anything else.
+  const canAsk = (row: typeof autopays | typeof safepayPayments) =>
+    and(eq(safepayAccounts.academyId, row.academyId), eq(safepayAccounts.environment, env), gte(row.openedAt, safepayAccounts.connectedAt));
+  const open = await db.select({ id: enrollments.id, checkedAt: enrollments.safepayCheckedAt }).from(safepayPayments)
+    .innerJoin(enrollments, eq(enrollments.id, safepayPayments.enrollmentId))
+    .innerJoin(safepayAccounts, canAsk(safepayPayments))
+    .where(eq(safepayPayments.status, "open"));
+  const approvals = await db.select({ id: enrollments.id, checkedAt: enrollments.safepayCheckedAt, autopay: autopays, timeZone: academies.timeZone }).from(autopays)
+    .innerJoin(enrollments, eq(enrollments.id, autopays.enrollmentId))
+    .innerJoin(academies, eq(academies.id, autopays.academyId))
+    .innerJoin(safepayAccounts, canAsk(autopays))
+    .where(or(ne(autopays.status, "ended"), gte(autopays.endedAt, new Date(now.getTime() - 7 * DAY_MS))));
+
+  const isDue = ({ autopay, checkedAt, timeZone }: (typeof approvals)[number]) => {
+    const minutes = minutesBetweenChecks(autopay, now, todayIn(timeZone, now));
+    return minutes !== null && (!checkedAt || now.getTime() - checkedAt.getTime() >= minutes * MINUTE_MS);
+  };
+  const due = new Map([...open, ...approvals.filter(isDue)].map((x) => [x.id, x.checkedAt?.getTime() ?? 0]));
+  return [...due].sort(([, a], [, b]) => a - b).map(([id]) => id);
+}
 
 async function look(db: Db, account: SafepayAccount, enrollmentId: string, now: Date, include: string | undefined, stopped: string[] | null): Promise<Found> {
   await db.update(enrollments).set({ safepayCheckedAt: now })

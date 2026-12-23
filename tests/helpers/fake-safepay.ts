@@ -49,6 +49,11 @@ export class FakeSafepay {
     return keys;
   }
 
+  /** The owner made new keys in Safepay's dashboard, so the old ones no longer work. */
+  revoke(publicKey: string): void {
+    for (const [secret, key] of this.accounts) if (key === publicKey) this.accounts.delete(secret);
+  }
+
   /** The student pays on Safepay's payment page. */
   pay(ref: string): void {
     this.get(this.payments, ref).state = "TRACKER_ENDED";
