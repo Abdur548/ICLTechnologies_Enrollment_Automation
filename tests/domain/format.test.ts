@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  countdownText, describeAutopay, describePlan, formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput,
+  countdownText, describeApproval, describeAutopay, describePlan, formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput,
 } from "@/domain/format";
 
 describe("money", () => {
@@ -75,6 +75,23 @@ describe("describePlan", () => {
   });
   test("a deposit, then monthly payments", () => {
     expect(describePlan(plan(5001, 8333, 8333, 8333), "GBP")).toBe("£50.01 today, then £83.33 a month for 3 months");
+  });
+});
+
+describe("describeApproval", () => {
+  const TODAY = "2027-01-10";
+  test("starting now, it reads like the agreement", () => {
+    for (const firstDueDate of [TODAY, "2027-01-05"]) {
+      expect(describeApproval({ amountMinor: 10000, count: 3, firstDueDate }, TODAY, "PKR"))
+        .toBe("Rs\u00a0100.00 now, then Rs\u00a0100.00 charged automatically on the same date each month, 2 times, through Safepay.");
+    }
+    expect(describeApproval({ amountMinor: 10000, count: 1, firstDueDate: TODAY }, TODAY, "PKR")).toBe("Rs\u00a0100.00 now, through Safepay.");
+  });
+  test("starting later, it names the date", () => {
+    expect(describeApproval({ amountMinor: 8333, count: 3, firstDueDate: "2027-02-10" }, TODAY, "PKR"))
+      .toBe("Rs\u00a083.33 on 10 Feb 2027, then the same on that date each month, 3 times in all, through Safepay.");
+    expect(describeApproval({ amountMinor: 8333, count: 1, firstDueDate: "2027-02-10" }, TODAY, "PKR"))
+      .toBe("Rs\u00a083.33 on 10 Feb 2027, through Safepay.");
   });
 });
 

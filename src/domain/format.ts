@@ -89,4 +89,14 @@ export function describeAutopay(plan: { amountMinor: number }[], currency: strin
   return `${first} now, then ${later[0]} charged automatically ${when}, through Safepay.`;
 }
 
+/** What a student is about to approve on Safepay's page: like the agreement, or with the date when it starts later. */
+export function describeApproval(step: { amountMinor: number; count: number; firstDueDate: string }, today: string, currency: string): string {
+  const money = formatMoney(step.amountMinor, currency);
+  if (step.firstDueDate <= today) {
+    return describeAutopay(Array.from({ length: step.count }, () => step), currency) ?? `${money} now, through Safepay.`;
+  }
+  const rest = step.count > 1 ? `, then the same on that date each month, ${step.count} times in all` : "";
+  return `${money} on ${formatDate(step.firstDueDate)}${rest}, through Safepay.`;
+}
+
 export { countdownText } from "./countdown";

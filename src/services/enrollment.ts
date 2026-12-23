@@ -24,6 +24,15 @@ const isRealDay = (day: string) => ISO_DAY.test(day) && DateTime.fromISO(day, { 
 /** True for an id shaped like a UUID, so a mistyped link is "not found" rather than a database error. */
 export const isUuid = (id: string) => UUID.test(id);
 
+/** How many places in a course are taken: students who have made their first payment. */
+export async function seatsTaken(db: Db, courseId: string): Promise<number> {
+  const [taken] = await db
+    .select({ n: count() })
+    .from(enrollments)
+    .where(and(eq(enrollments.courseId, courseId), inArray(enrollments.state, ["paid", "enrolled"])));
+  return taken.n;
+}
+
 /** A student's own details, checked and tidied. A date of birth may be left out (null); one given must be a real past date. */
 export function cleanDetails(
   input: { name: string; phone: string; dateOfBirth: string | null }, academy: { country: Country }, today: string,
@@ -88,12 +97,8 @@ export async function enrollStudent(
         .from(enrollments)
         .where(and(eq(enrollments.studentId, studentId), eq(enrollments.courseId, course.id), inArray(enrollments.state, ["confirmed", "paid", "enrolled"])));
       if (existing) throw alreadyEnrolled();
-      if (course.seatLimit != null) {
-        const [taken] = await tx
-          .select({ n: count() })
-          .from(enrollments)
-          .where(and(eq(enrollments.courseId, course.id), inArray(enrollments.state, ["paid", "enrolled"])));
-        if (taken.n >= course.seatLimit) throw new ValidationError("course_full", "This course is full");
+      if (course.seatLimit != null && (await seatsTaken(tx, course.id)) >= course.seatLimit) {
+        throw new ValidationError("course_full", "This course is full");
       }
 
       await tx.update(students).set({ name, dateOfBirth, phone }).where(eq(students.id, studentId));

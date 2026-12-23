@@ -74,5 +74,8 @@ ul.instalments li { display: flex; justify-content: space-between; gap: 12px; pa
 .course-card p, .course-summary p { margin: 0; }
 .course-card .price, .course-summary .price { font-size: 1.4rem; font-weight: 800; margin-top: 8px; }
 .course-card a.button, .course-card .badge { justify-self: start; margin-top: 10px; }
+.terms { font-size: 1.15rem; font-weight: 600; margin: 0; }
+.card > :first-child, .card > form > p { margin-top: 0; }
+.card > form > p { margin-bottom: 0; }
 .details { max-width: 560px; }
 @media (max-width: 560px) { .hero { padding: 22px 18px 18px; border-radius: 12px; } }
