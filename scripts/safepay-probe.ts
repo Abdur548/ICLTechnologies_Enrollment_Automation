@@ -39,8 +39,9 @@ function listenForReturn() {
   const server = createServer((req, res) => {
     if (req.url !== "/favicon.ico") say(`the shopper came back to ${req.url}`);
     res.end("Back from Safepay. You can close this page.");
-  }).listen(PORT);
-  server.unref();
+  });
+  server.on("error", () => say("another probe is already listening for the shopper's return"));
+  server.listen(PORT).unref();
   return { returnUrl: `http://localhost:${PORT}/done`, cancelUrl: `http://localhost:${PORT}/cancelled` };
 }
 
