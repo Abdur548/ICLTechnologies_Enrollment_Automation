@@ -17,11 +17,10 @@ export async function loadPayments(db: Db, enrollmentId: string) {
     .innerJoin(students, eq(students.id, enrollments.studentId))
     .where(eq(enrollments.id, enrollmentId));
   if (!row) throw new NotFoundError();
-  const [plan, approvals, payments, agreements] = await Promise.all([
-    db.select().from(instalments).where(eq(instalments.enrollmentId, enrollmentId)).orderBy(asc(instalments.number)),
-    db.select().from(autopays).where(eq(autopays.enrollmentId, enrollmentId)).orderBy(asc(autopays.createdAt)),
-    db.select().from(safepayPayments).where(eq(safepayPayments.enrollmentId, enrollmentId)).orderBy(asc(safepayPayments.createdAt)),
-    db.select({ id: consents.id }).from(consents).where(and(eq(consents.enrollmentId, enrollmentId), isNotNull(consents.autopayAgreedAt))),
-  ]);
+  // One at a time: inside a transaction they share one connection.
+  const plan = await db.select().from(instalments).where(eq(instalments.enrollmentId, enrollmentId)).orderBy(asc(instalments.number));
+  const approvals = await db.select().from(autopays).where(eq(autopays.enrollmentId, enrollmentId)).orderBy(asc(autopays.createdAt));
+  const payments = await db.select().from(safepayPayments).where(eq(safepayPayments.enrollmentId, enrollmentId)).orderBy(asc(safepayPayments.createdAt));
+  const agreements = await db.select({ id: consents.id }).from(consents).where(and(eq(consents.enrollmentId, enrollmentId), isNotNull(consents.autopayAgreedAt)));
   return { ...row, plan, autopays: approvals, payments, agreed: agreements.length > 0 };
 }

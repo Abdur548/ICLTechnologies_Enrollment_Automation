@@ -16,7 +16,7 @@ export class InvalidPlanError extends Error {
 const isWholeMinor = (n: number) => Number.isInteger(n) && n >= 0;
 
 /** Due date of instalment index i: always counted from the first date, clamped to month end. */
-function addMonths(firstDueDate: string, i: number): string {
+export function addMonths(firstDueDate: string, i: number): string {
   return DateTime.fromISO(firstDueDate, { zone: "UTC" }).plus({ months: i }).toISODate()!;
 }
 

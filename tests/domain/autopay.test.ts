@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  autopayLabel, coveredNumbers, minutesBetweenChecks, nextPaymentStep, phaseOf, trialDaysUntil,
+  afterSafepay, autopayLabel, coveredNumbers, minutesBetweenChecks, nextPaymentStep, phaseOf, trialDaysUntil,
   type AutopayRange, type PlanLine,
 } from "@/domain/autopay";
 
@@ -118,5 +118,20 @@ describe("how it reads on a page", () => {
     ["awaiting_approval", null, null, null],
   ] as const)("%s, %s, %s", (status, endReason, safepayStatus, label) => {
     expect(autopayLabel({ status, endReason, safepayStatus })).toEqual(label);
+  });
+});
+
+describe("afterSafepay", () => {
+  const approve = { kind: "approve" as const, firstNumber: 2, count: 3, amountMinor: 8333, firstDueDate: "2027-02-10" };
+  const pay = { kind: "pay" as const, number: 3, amountMinor: 8333 };
+  test.each([
+    ["a refused card comes first", { declined: true, pending: true, firstPaymentMade: false, step: approve }, "declined"],
+    ["then waiting for Safepay", { declined: false, pending: true, firstPaymentMade: true, step: approve }, "confirming"],
+    ["back without paying anything", { declined: false, pending: false, firstPaymentMade: false, step: approve }, "unpaid"],
+    ["deposit paid, the rest to approve", { declined: false, pending: false, firstPaymentMade: true, step: approve }, "approve"],
+    ["one instalment paid, more to pay later", { declined: false, pending: false, firstPaymentMade: true, step: pay }, "paid"],
+    ["everything arranged", { declined: false, pending: false, firstPaymentMade: true, step: null }, "paid"],
+  ] as const)("%s", (_, outcome, expected) => {
+    expect(afterSafepay(outcome)).toBe(expected);
   });
 });

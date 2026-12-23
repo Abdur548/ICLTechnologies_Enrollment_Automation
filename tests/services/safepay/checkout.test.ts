@@ -12,7 +12,7 @@ import { SafepayError } from "@/services/safepay/client";
 import type { FakeSafepay } from "../../helpers/fake-safepay";
 import { seedAcademy, type Seed } from "../../helpers/fixtures";
 import { confirmedEnrollment } from "../../helpers/flows";
-import { safepayAcademy } from "../../helpers/safepay";
+import { safepayEnrollment } from "../../helpers/safepay";
 import { createTestDb } from "../../helpers/test-db";
 
 const NOW = new Date("2027-01-10T10:00:00Z");
@@ -27,8 +27,7 @@ let actor: Actor;
 let enrollmentId: string;
 
 async function enrolledWith(paymentPlan?: PaymentPlan) {
-  ({ s, fake } = await safepayAcademy(db, NOW, { paymentPlan }));
-  ({ actor, enrollmentId } = await confirmedEnrollment(db, s, NOW));
+  ({ s, fake, actor, enrollmentId } = await safepayEnrollment(db, NOW, { paymentPlan }));
 }
 
 beforeEach(async () => {
@@ -215,7 +214,7 @@ describe("what the pay page shows", () => {
     const view = (now = NOW) => getPaymentView(db, actor, enrollmentId, now);
     expect(await view()).toEqual({
       enrollmentId, courseName: "GCSE Maths", academyName: "Bright Tutors", currency: "PKR", today: "2027-01-10", testMinutes: null,
-      state: "confirmed", instalmentCount: 4, step: { kind: "pay", number: 1, amountMinor: 5001 }, attemptOpen: false,
+      state: "confirmed", instalmentCount: 4, step: { kind: "pay", number: 1, amountMinor: 5001 }, autopayOn: false, attemptOpen: false,
     });
     await start();
     expect((await view()).attemptOpen).toBe(true);

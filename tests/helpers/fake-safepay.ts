@@ -3,7 +3,7 @@ import { DateTime } from "luxon";
 
 export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED";
 
-type Payment = { owner: string; state: string; amount: number; currency: string };
+type Payment = { owner: string; client?: string; state: string; amount: number; currency: string };
 type Plan = {
   owner: string; name: string; product: string; amount: string; currency: string; interval: string; interval_count: number;
   number_of_billing_cycles: number; trial_period_days: number; archived: boolean;
@@ -211,7 +211,9 @@ export class FakeSafepay {
     const p = this.get(this.payments, ref);
     const money = { currency: p.currency, amount: p.amount };
     return answer(status, {
-      data: { tracker: { token: ref, client: p.owner, environment: "sandbox", state: p.state, purchase_totals: { quote_amount: money, base_amount: money }, metadata: {} } },
+      data: {
+        tracker: { token: ref, client: p.client ?? p.owner, environment: "sandbox", state: p.state, purchase_totals: { quote_amount: money, base_amount: money }, metadata: {} },
+      },
       status: { errors: [], message: "success" },
     });
   }

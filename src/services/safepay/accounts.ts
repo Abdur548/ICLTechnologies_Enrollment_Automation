@@ -15,6 +15,9 @@ const KEY_CHECK_MINOR = 100_00;
 
 export type SafepayAccount = { publicKey: string; webhookSecret: string | null; connectedAt: Date; api: SafepayApi };
 
+/** What was opened with an earlier Safepay account means nothing to this one. */
+export const openedWith = (account: SafepayAccount, row: { openedAt: Date }) => row.openedAt >= account.connectedAt;
+
 /** The Safepay this site uses. Null when card payments are off here, or there is no key to protect secrets with. */
 const siteEnv = (): SafepayEnv | null => (canKeepSecrets() ? safepayEnv() : null);
 

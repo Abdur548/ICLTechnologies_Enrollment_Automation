@@ -38,6 +38,16 @@ export function nextPaymentStep(plan: PlanLine[], agreed: boolean, autopays: Aut
   return { kind: "approve", firstNumber: first.number, count: later.length + 1, amountMinor: first.amountMinor, firstDueDate: first.dueDate };
 }
 
+/** What to tell a student who comes back from Safepay's page. */
+export function afterSafepay(
+  now: { declined: boolean; pending: boolean; firstPaymentMade: boolean; step: PaymentStep | null },
+): "declined" | "confirming" | "unpaid" | "approve" | "paid" {
+  if (now.declined) return "declined";
+  if (now.pending) return "confirming";
+  if (!now.firstPaymentMade) return "unpaid";
+  return now.step?.kind === "approve" ? "approve" : "paid";
+}
+
 const PHASES: Record<string, Phase> = {
   INCOMPLETE: "starting", // until the first charge succeeds
   TRAILING: "running", // Safepay's spelling of a trial

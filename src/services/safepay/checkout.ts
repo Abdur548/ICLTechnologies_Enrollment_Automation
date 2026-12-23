@@ -10,19 +10,16 @@ import type { Actor } from "@/domain/permissions";
 import { seatsTaken } from "../enrollment";
 import { NotFoundError, ValidationError } from "../errors";
 import { appUrl } from "../tokens";
-import { safepayAccountOf, type SafepayAccount } from "./accounts";
+import { openedWith, safepayAccountOf, type SafepayAccount } from "./accounts";
 import type { SafepayApi } from "./client";
 import { testIntervalMinutes } from "./config";
 import { loadPayments, type EnrollmentPayments } from "./load";
+import { checkPayments } from "./sync";
 
 type Autopay = typeof autopays.$inferSelect;
 type Step<K extends PaymentStep["kind"]> = Extract<PaymentStep, { kind: K }>;
 
 const DAY_MS = 86_400_000;
-/** Not paid yet, and its page still works. ENROLLED: the student's bank is asking them to confirm. */
-const UNPAID = ["TRACKER_STARTED", "TRACKER_ENROLLED"];
-export const stillProcessing = () =>
-  new ValidationError("payment_processing", "Safepay is still working on your last payment. Try again in a minute.");
 
 export type PaymentView = {
   enrollmentId: string;
@@ -36,6 +33,8 @@ export type PaymentView = {
   state: EnrollmentState;
   instalmentCount: number;
   step: PaymentStep | null;
+  /** Automatic payments are on, and nothing is wrong with them. */
+  autopayOn: boolean;
   /** The student was sent to Safepay in the last day and hasn't finished, as far as we know. */
   attemptOpen: boolean;
 };
@@ -60,16 +59,29 @@ export async function getPaymentView(db: Db, actor: Actor, enrollmentId: string,
     state: p.enrollment.state,
     instalmentCount: p.plan.length,
     step: nextPaymentStep(p.plan, p.agreed, p.autopays),
+    autopayOn: p.autopays.some((x) => x.status === "active"),
     attemptOpen: p.payments.some((x) => x.status === "open" && recent(x.openedAt))
       || p.autopays.some((x) => x.status === "awaiting_approval" && recent(x.openedAt)),
   };
 }
 
-/** The address of the Safepay page where this student makes their next payment, or approves automatic ones. */
+/**
+ * The address of the Safepay page where this student makes their next payment, or approves
+ * automatic ones. If something they did earlier turns out to have gone through, it is our own page
+ * that says so.
+ */
 export async function startCheckout(db: Db, actor: Actor, enrollmentId: string, now: Date = new Date()): Promise<{ url: string }> {
-  const p = await loadOwn(db, actor, enrollmentId);
-  const account = await safepayAccountOf(db, p.academy.id);
+  const before = await loadOwn(db, actor, enrollmentId);
+  const account = await safepayAccountOf(db, before.academy.id);
   if (!account) throw new ValidationError("pay_offline", "This academy doesn't take card payments here yet.");
+  const check = await checkPayments(db, enrollmentId, now);
+  if (check.processing) throw new ValidationError("payment_processing", "Safepay is still working on your last payment. Try again in a minute.");
+  // Left alone, Safepay would try a declined first charge again tomorrow.
+  for (const id of check.unstarted) await account.api.stopSubscription(id);
+
+  const p = await loadOwn(db, actor, enrollmentId);
+  const paidLines = (of: EnrollmentPayments) => of.plan.filter((line) => line.status === "paid").length;
+  if (paidLines(p) > paidLines(before)) return { url: returnTo(enrollmentId).returnUrl };
   const step = nextPaymentStep(p.plan, p.agreed, p.autopays);
   if (!step) throw new ValidationError("nothing_to_pay", "There's nothing to pay right now.");
   if (!firstPaymentMade(p.enrollment.state)) {
@@ -84,18 +96,13 @@ export async function startCheckout(db: Db, actor: Actor, enrollmentId: string, 
 /** Safepay adds its own query to these, so they have none. */
 const returnTo = (enrollmentId: string) => ({ returnUrl: appUrl(`/me/pay/${enrollmentId}/done`), cancelUrl: appUrl(`/me/pay/${enrollmentId}`) });
 
-/** What was opened with an earlier Safepay account means nothing to this one. */
-const ofThisAccount = (row: { openedAt: Date }, account: SafepayAccount) => row.openedAt >= account.connectedAt;
-
 /** Safepay's payment page for one instalment. One payment stays open for it, however often they press Pay. */
 async function openPayment(db: Db, account: SafepayAccount, p: EnrollmentPayments, step: Step<"pay">, now: Date): Promise<string> {
   const { api } = account;
   const enrollmentId = p.enrollment.id;
   const isOpen = and(eq(safepayPayments.enrollmentId, enrollmentId), eq(safepayPayments.number, step.number), eq(safepayPayments.status, "open"));
-  const open = p.payments.find((x) => x.number === step.number && x.status === "open");
-  const state = open && ofThisAccount(open, account) ? (await api.getPayment(open.ref)).state : null;
-  if (state === "TRACKER_AUTHORIZED") throw stillProcessing();
-  const usable = open && state && UNPAID.includes(state) && open.amountMinor === step.amountMinor;
+  const open = p.payments.find((x) => x.number === step.number && x.status === "open"); // and the check found it still unpaid
+  const usable = open && open.amountMinor === step.amountMinor && openedWith(account, open);
 
   let ref: string;
   if (usable) {
@@ -123,7 +130,7 @@ async function openApproval(db: Db, account: SafepayAccount, p: EnrollmentPaymen
   const trialDays = testIntervalMinutes() ? 0 : trialDaysUntil(step.firstDueDate, todayIn(p.academy.timeZone, now));
   const terms = { firstNumber: step.firstNumber, count: step.count, amountMinor: step.amountMinor, trialDays };
   const waiting = p.autopays.find((x) => x.status === "awaiting_approval");
-  const usable = waiting && ofThisAccount(waiting, account)
+  const usable = waiting && openedWith(account, waiting)
     && (Object.keys(terms) as (keyof typeof terms)[]).every((key) => waiting[key] === terms[key]);
 
   let approval: Pick<Autopay, "id" | "planId">;

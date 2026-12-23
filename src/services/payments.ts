@@ -11,7 +11,8 @@ import { enqueue } from "./outbox";
 import { studentRecipients } from "./recipients";
 import { appUrl } from "./tokens";
 
-type PaymentActor = Actor | "payment_service";
+/** "safepay": our own check of Safepay's API, the only one that may record a card payment there. */
+type PaymentActor = Actor | "payment_service" | "safepay";
 
 /** Load an enrollment the caller may act on: another academy's is not found, a missing permission is forbidden. */
 async function loadEnrollmentFor(db: Db, by: PaymentActor, enrollmentId: string, action: Action) {
@@ -21,11 +22,16 @@ async function loadEnrollmentFor(db: Db, by: PaymentActor, enrollmentId: string,
     .innerJoin(academies, eq(academies.id, enrollments.academyId))
     .where(eq(enrollments.id, enrollmentId));
   if (!row) throw new NotFoundError();
-  if (by !== "payment_service") {
+  if (typeof by !== "string") {
     if (by.role !== "admin" && by.academyId !== row.academy.id) throw new NotFoundError();
     if (!can(by, action, { academyId: row.academy.id })) throw new ForbiddenError();
   }
   return row;
+}
+
+/** Whatever else wants to change this enrollment's payments waits until this transaction is done. */
+export async function lockEnrollment(tx: Db, enrollmentId: string): Promise<void> {
+  await tx.select({ id: enrollments.id }).from(enrollments).where(eq(enrollments.id, enrollmentId)).for("update");
 }
 
 /**
@@ -98,7 +104,7 @@ async function settle(
       .update(instalments)
       .set({
         status, paidAt: now, externalRef: input.externalRef ?? null,
-        markedByUserId: by === "payment_service" ? null : by.userId,
+        markedByUserId: typeof by === "string" ? null : by.userId,
       })
       .where(and(eq(instalments.id, inst.id), eq(instalments.status, "due")))
       .returning({ id: instalments.id });
@@ -109,7 +115,7 @@ async function settle(
 }
 
 /**
- * Record that an instalment was paid, by an owner pressing "Mark as paid" or by the payment service.
+ * Record that an instalment was paid, by an owner pressing "Mark as paid" or by a payment service.
  * Safe to call twice: a paid instalment or a repeated payment reference changes nothing.
  */
 export function recordInstalmentPayment(
