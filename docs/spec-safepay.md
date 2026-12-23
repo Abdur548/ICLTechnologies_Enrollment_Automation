@@ -1,0 +1,112 @@
+# Safepay payments: design
+
+Date: 13 Dec 2026 · Status: approved 23 Dec 2026 · Plan: `plan-safepay.md` · Owner: Abdur (ICL Technologies)
+Extends: `spec.md` (the core design) and `spec-student-accounts.md`. For academies in Pakistan this replaces `spec-stripe.md`; Stripe stays planned for UK and UAE academies later.
+
+Marked throughout: **[Decided]** = the product owner said so. **[Our call]** = proposed by us and not yet confirmed; the product owner can overturn it.
+
+## 1. Intent
+
+A student of a Pakistani academy enrolls from their account, pays by card on Safepay's own page, and is enrolled once Safepay confirms the payment. After that, **Safepay charges the later instalments automatically**, and the app learns of every payment from Safepay itself, so nobody marks anything by hand. [Decided: Safepay first; automatic later instalments through Safepay subscriptions]
+
+**Completely authentic:** real Safepay throughout (its sandbox for testing, live keys in production). Nothing in the app pretends a payment happened; the demo "no card" button goes. [Decided]
+
+**Why Safepay:** ICL is based in Pakistan and Stripe does not accept Pakistani businesses. Safepay does, and Pakistani academies can open their own Safepay accounts.
+
+## 2. Who holds what
+
+- **Each academy opens its own Safepay account** (Safepay requires a separate account and checks for each business). The owner enters its keys in the app once. Payments settle to the academy's bank in rupees, usually the next working day. ICL never holds the money and takes no cut. [Decided: money never passes through ICL; Our call: one Safepay account per academy]
+- The keys are stored encrypted. The secret key never leaves the server.
+- **Only academies in Pakistan (PKR) can connect Safepay.** UK and UAE academies keep "Mark as paid" until Stripe is built. [Our call]
+- **Fees** (Safepay's pricing page, Dec 2026), paid by the academy: cards 2.9% + Rs 30 per payment (0.3% more for foreign cards), Raast 1%, Rs 3,000 per chargeback, no monthly or setup fee.
+
+## 3. The journey
+
+1. **Owner connects Safepay** in Settings: public key, secret key, and the webhook secret (needed for the live site only). The app checks the keys with Safepay before saving, then shows "Connected (test)" or "Connected (live)". Settings also shows the address to add under Developers > Endpoints in Safepay's dashboard. Only the owner can connect or disconnect. [Our call]
+2. **Student enrolls** (details and terms, as today). The enroll page now spells out the money: "Rs X now, then Rs Y charged automatically on the same date each month, N times, through Safepay." A separate box records the student's agreement to automatic charges, with its own time. [Our call]
+3. **Paying.**
+   - Instalments 2 onwards are always the same amount; any rounding difference goes on instalment 1. This changes today's rule, which puts it on the last instalment. [Our call: Safepay charges the same amount every cycle]
+   - **When instalment 1 is the same as the rest,** there is one Safepay page: the student approves automatic payments for the whole course. Safepay charges instalment 1 at once, then the rest monthly. [Our call]
+   - **When it differs** (a deposit, or a rounding difference), the student pays instalment 1 on Safepay's payment page, then goes straight on to approve automatic payments for the rest, which start on instalment 2's due date. [Our call]
+   - A course with a single instalment is a single payment.
+   - Safepay asks every student to sign in to, or create, a free Safepay account before approving automatic payments. That is Safepay's rule, not ours. [Our call to accept]
+4. **Confirmation.** The student is enrolled only when Safepay's own API confirms the first payment. Arriving back on our page never counts by itself. The return page says "Confirming your payment…" and checks again until it knows. [Our call]
+5. **Later instalments** are charged by Safepay on the subscription's schedule: monthly from the first payment, matching the rule that the schedule starts from the first payment. [Decided] The app learns of each charge by asking Safepay regularly and, on the live site, from Safepay's signed notifications. Each successful charge marks the next instalment paid.
+6. **Notice before each automatic charge:** 3 days before, "Safepay will charge Rs Y to your card on 12 March." This replaces the "please pay" reminder for those instalments. [Our call]
+7. **If an automatic charge fails,** Safepay retries on its own schedule. The student is told to check their card, and the owner sees "Automatic payment failed". If Safepay gives up, the app stops relying on the subscription: the remaining instalments switch to "Pay now" links (one-off Safepay payments), and the existing overdue reminders and the owner's 7-day alert run as today. [Our call]
+8. **If the student leaves Safepay's page unfinished,** their place stays "Awaiting payment" and their dashboard offers "Finish payment setup". [Our call]
+
+## 4. What the owner can do
+
+- See each student's payments: automatic payments on, failed or stopped; each instalment paid (through Safepay, or marked by hand), due, overdue or waived.
+- **Stop automatic payments** for one student, for example if they leave. This cancels the subscription at Safepay; the remaining instalments then wait for "Pay now" links or "Mark as paid". [Our call]
+- **Mark as paid or waive** works only on instalments that automatic payments don't cover, so cash and an automatic charge can never both happen. To take cash for a covered instalment, stop automatic payments first. [Our call]
+- Refunds and disputes are handled in the academy's Safepay dashboard. [Our call]
+
+## 5. Rules that must always hold
+
+- **A payment is real only when Safepay's API says so.** A Safepay notification is believed only after its signature checks out and the app has confirmed it with Safepay's API. The amount, the currency and the enrollment must all match.
+- **Never charge twice.** An enrollment has at most one live subscription. The app checks before sending a student to Safepay, cancels any duplicate it finds later, and tells the owner. Each Safepay payment is recorded once. A payment that arrives for an instalment already paid alerts the owner to refund it.
+- **Never charge** a paid or waived instalment. Stopping automatic payments cancels the subscription before its next charge.
+- **Never charge the wrong academy.** Every call uses the keys of the academy that owns the enrollment. A notification is matched to an academy by its public key and must carry that academy's signature.
+- **No card details touch our systems.** Cards are typed only on Safepay's pages.
+- **Nothing simulated:** the demo "no card" button is removed. [Decided]
+
+## 6. Messages
+
+New or changed message kinds, sent by n8n like the rest [Our call]:
+- payment request, linking to the app's pay page;
+- notice of an upcoming automatic charge;
+- payment received, for each instalment;
+- automatic payment failed;
+- a nudge to finish payment setup.
+
+## 7. Demo and testing
+
+- The demo academy becomes a Pakistani academy charging in rupees, so the demo runs on Safepay. [Our call]
+- When `.env.local` holds Safepay sandbox keys, the demo connects its academy to Safepay's sandbox on start.
+- In the sandbox only, the demo's automatic payments repeat every few minutes instead of monthly (Safepay offers a test interval), so the later charges can be watched in one sitting. [Our call]
+- Automated tests never call Safepay; they use a stand-in that answers like Safepay's API.
+- A manual run in Safepay's sandbox with its test cards covers: connecting, enrolling, paying, approving automatic payments, later instalments charged by themselves, a failing card, and stopping automatic payments.
+- Safepay's notifications need a public HTTPS address, which a demo on this computer doesn't have. Locally the app asks Safepay directly: on return, when the dashboard is opened, and on its regular check. The live site uses both.
+
+## 8. Still to be proven in the sandbox
+
+Settled by Safepay's documentation since this was written:
+- Approving automatic payments always needs a Safepay account (Safepay's FAQ).
+- The app gives each approval its own plan and reference, so it can always find the student's subscription.
+- Safepay tries a failed automatic charge three times, on the billing date, the next day and two days after that, and then gives up.
+- Safepay cancels only a subscription that is running or hasn't started. One whose charge has failed is paused instead, with its charges voided.
+
+Still open. The sandbox run settles these, and anything that turns out differently comes back to the product owner before the design changes:
+- whether the first automatic charge happens at approval, and whether a delayed start lands on instalment 2's due date;
+- the sandbox test interval;
+- whether Safepay's API shows a payment as promptly as its notifications do;
+- how notification signatures are computed (this needs a public address, so the first live or staging site settles it).
+
+## 9. Goals, non-goals, anti-goals
+
+**Goals**
+- From sign-up to enrolled, and on to the last instalment, with nobody stepping in, for an academy with Safepay connected.
+- The owner sees at a glance who has paid, what failed and why.
+
+**Non-goals**
+- Refunds or disputes inside the app.
+- Raast in this release (Safepay offers it at 1%; a natural next step).
+- Stripe, and ICL billing academies.
+
+**Anti-goals** (a failure even if it works)
+- A student is charged twice, charged after paying in cash, or charged after the owner stopped automatic payments.
+- A student is enrolled without a real payment, or a real payment doesn't enroll them.
+- A payment lands in another academy's account.
+- A student is charged without having been told the amount and date beforehand.
+
+## 10. Left to the builder
+
+The exact Safepay API calls, database changes, how the regular check is scheduled (n8n already calls the app every 15 minutes), the wording of messages, and how the work is split into tasks.
+
+## Sources
+
+- Safepay docs: https://safepay-docs.netlify.app/ (express checkout, subscriptions, webhooks, test cards, sandbox, pricing FAQ)
+- Safepay API reference: https://apidocs.getsafepay.com/ (plans, subscriptions, transactions, payments)
+- Safepay pricing: https://getsafepay.pk/pricing
