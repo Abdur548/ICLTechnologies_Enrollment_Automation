@@ -1,12 +1,13 @@
 import { redirect } from "next/navigation";
-import { Notice, type SearchParams } from "@/components/Notice";
+import { Notice, one, type SearchParams } from "@/components/Notice";
 import { requireStaff } from "@/lib/staff";
 import { safepayConnection } from "@/services/safepay/connection";
 import { connectSafepayAction, disconnectSafepayAction, saveSettingsAction } from "../actions";
 
 type Connection = Awaited<ReturnType<typeof safepayConnection>>;
 
-function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl } }: { connection: Connection }) {
+/** `lost`: Safepay no longer lets us into the account they want to leave, so ask whether it is over. */
+function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl }, lost }: { connection: Connection; lost: boolean }) {
   if (state === "off") return <p className="muted">Card payments aren&apos;t switched on for this site yet. Contact ICL.</p>;
   const live = env === "production";
   const address = (
@@ -26,17 +27,21 @@ function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl 
           {live ? "Students pay by card, and the money goes straight to your Safepay account." : "Only Safepay's test cards work, and no real money moves."}
         </p>
         <p className="muted">Safepay tells us about payments at {address}.</p>
-        <details>
+        <details open={lost}>
           <summary>Enter new keys</summary>
           <form action={connectSafepayAction} className="stack">
             <Keys />
             <label>Shared secret (leave empty to keep the one we have)
               <input type="password" name="webhookSecret" autoComplete="off" />
             </label>
+            {lost && <CancelledThere />}
             <button>Save new keys</button>
           </form>
         </details>
-        <form action={disconnectSafepayAction}><button className="secondary">Disconnect Safepay</button></form>
+        <form action={disconnectSafepayAction} className="stack">
+          {lost && <CancelledThere />}
+          <button className="secondary">Disconnect Safepay</button>
+        </form>
       </>
     );
   }
@@ -53,6 +58,14 @@ function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl 
       <p className="muted">To get it, add this address in Safepay: {address}. Then open Details beside it.</p>
       <button>Connect Safepay</button>
     </form>
+  );
+}
+
+function CancelledThere() {
+  return (
+    <label className="check">
+      <input type="checkbox" name="cancelledThere" /> The old Safepay account is closed, or I&apos;ve cancelled its automatic payments there
+    </label>
   );
 }
 
@@ -89,7 +102,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
       {connection && (
         <>
           <h2>Card payments (Safepay)</h2>
-          <div className="card"><CardPayments connection={connection} /></div>
+          <div className="card"><CardPayments connection={connection} lost={one(sp.lost) === "1"} /></div>
         </>
       )}
     </>

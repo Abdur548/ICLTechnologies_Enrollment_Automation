@@ -3,6 +3,7 @@ import type { Db } from "@/db/client";
 import type { PaymentPlan } from "@/domain/instalments";
 import type { Actor } from "@/domain/permissions";
 import { startCheckout } from "@/services/safepay/checkout";
+import { connectSafepay, disconnectSafepay } from "@/services/safepay/connection";
 import { payByHand, stopAutopay } from "@/services/safepay/controls";
 import { checkPayments } from "@/services/safepay/sync";
 import type { FakeSafepay } from "../../helpers/fake-safepay";
@@ -84,4 +85,23 @@ describe("every change to a student's payments waits its turn", () => {
     expect(changes()).toBeGreaterThan(5);
     expect(unlocked()).toEqual([]);
   });
+});
+
+test("leaving an account takes the locks before it looks and writes, so nobody can be sent there meanwhile", async () => {
+  await enrolledWith(DEPOSIT);
+  await press();
+  await disconnectSafepay(db, s.owner, after(2));
+  expect(changes()).toBeGreaterThan(0);
+  expect(unlocked()).toEqual([]);
+  const leaving = asked.slice(asked.lastIndexOf("begin"));
+  expect(leaving[1]).toMatch(/from "safepay_accounts" where .* for update$/);
+  // and whoever sends a student there has to hold the same row, before the enrollment
+  asked.length = 0;
+  await connectSafepay(db, s.owner, { ...fake.account(), webhookSecret: null }, after(2));
+  await press(after(2));
+  for (const [i, sql] of asked.entries()) if (/^insert into "safepay_payments"/.test(sql)) {
+    const saving = asked.slice(asked.lastIndexOf("begin", i) + 1, i);
+    expect(saving[0]).toMatch(/from "safepay_accounts" .* for share$/);
+    expect(saving[1]).toMatch(LOCK);
+  }
 });

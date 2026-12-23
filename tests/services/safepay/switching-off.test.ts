@@ -56,6 +56,16 @@ const isOn = async () => (await db.select().from(academies).where(eq(academies.i
 const statuses = async () =>
   (await db.select().from(instalments).where(eq(instalments.enrollmentId, enrollmentId)).orderBy(asc(instalments.number))).map((l) => l.status);
 
+/** What somebody else does at the very last moment: just before the next change is saved. */
+function justBeforeSaving(act: () => Promise<unknown>) {
+  const transaction = db.transaction.bind(db);
+  db.transaction = (async (work, config) => {
+    db.transaction = transaction;
+    await act();
+    return transaction(work, config);
+  }) as typeof db.transaction;
+}
+
 const switchOff = (now: Date) => setAcademyActive(db, s.admin, s.academy.id, false, now);
 const disconnect = (now: Date) => disconnectSafepay(db, s.owner, now);
 const moveAway = (now: Date) => connectSafepay(db, s.owner, keysOf(fake.account()), now);
@@ -95,14 +105,53 @@ describe.each([
     expect(await statuses()).toEqual(["paid", "due", "due"]);
   });
 
-  test("closes an approval whose first charge was declined, so Safepay can't take it the next day", async () => {
+  test.each([2, 71])("closes an approval whose first charge was declined %i hours ago, so Safepay can't try it again", async (hours) => {
     await enrolledWith();
     const planId = await openApproval();
     const sub = fake.approve(planId, "RETRY");
-    await leave(LATER);
+    await leave(after(hours));
     expect(fake.subscription(sub).status).toBe("CANCELED");
     expect(fake.plans.get(planId)).toMatchObject({ archived: true });
     expect(await db.select().from(autopays)).toMatchObject([{ status: "ended", endReason: "abandoned" }]);
+  });
+
+  test("while Safepay is still answering a student who pressed Pay: they aren't sent there", async () => {
+    await enrolledWith();
+    let left = "";
+    fake.intercept = async (method, path) => {
+      if (method !== "POST" || path !== "/client/plans/v1/") return;
+      fake.intercept = null;
+      left = await failure(leave(after(0.01)));
+    };
+    expect(await failure(press())).toBe("payment_changed");
+    expect(left).toBe("no error");
+    expect([...fake.plans.values()].map((p) => p.archived)).toEqual([true]);
+    expect(await db.select().from(autopays)).toEqual([]);
+  });
+
+  test("the same for a student who goes back to an approval they left open", async () => {
+    await enrolledWith();
+    const planId = await openApproval();
+    let left = "";
+    fake.intercept = async (method, path) => {
+      if (method !== "GET" || !path.startsWith("/client/plans/")) return;
+      fake.intercept = null;
+      left = await failure(leave(LATER));
+    };
+    expect(await failure(press(LATER))).toBe("payment_changed");
+    expect(left).toBe("no error");
+    expect(fake.plans.get(planId)).toMatchObject({ archived: true });
+    expect(await db.select().from(autopays)).toMatchObject([{ status: "ended", endReason: "abandoned" }]);
+  });
+
+  test("is refused when a student is sent to Safepay's page at the last moment", async () => {
+    await enrolledWith(DEPOSIT);
+    const before = await savedAccount();
+    justBeforeSaving(() => press());
+    expect(await failure(leave(NOW))).toBe("payment_in_progress");
+    expect(await savedAccount()).toEqual(before);
+    expect(await isOn()).toBe(true);
+    expect(await db.select().from(safepayPayments)).toMatchObject([{ status: "open" }]);
   });
 });
 
@@ -123,7 +172,7 @@ describe("leaving Safepay", () => {
     expect(await failure(leave(LATER))).toBe("SafepayError");
     expect(await isOn()).toBe(true);
     expect(await savedAccount()).toBeDefined();
-    expect(await failure(leave(after(24 * 3)))).toBe("no error"); // its page is long gone, and so is any retry
+    expect(await failure(leave(after(24 * 5)))).toBe("no error"); // its page is long gone, and so is any retry
   });
 
   test("keys that no longer work don't keep the owner tied to them", async () => {
@@ -158,6 +207,42 @@ describe("leaving Safepay", () => {
     expect((await press(LATER)).get("tracker")).not.toBe(old);
   });
 
+  describe("while automatic payments run in an account whose keys Safepay no longer accepts", () => {
+    const said = { cancelledThere: true };
+    const leaving = [
+      ["disconnecting", (opts: { cancelledThere?: boolean }) => disconnectSafepay(db, s.owner, LATER, opts)],
+      ["moving to another account", (opts: { cancelledThere?: boolean }) => connectSafepay(db, s.owner, { ...keysOf(fake.account()), ...opts }, LATER)],
+    ] as const;
+
+    test.each(leaving)("%s takes the owner's word that they are over, and students pay the rest themselves", async (_, leave) => {
+      await enrolledWith();
+      await running();
+      const before = await savedAccount();
+      fake.revoke(before!.publicKey);
+      expect(await stopAutopay(db, s.owner, enrollmentId, LATER)).toEqual({ stopped: false });
+      expect(await failure(leave({}))).toBe("account_lost");
+      expect(await savedAccount()).toEqual(before);
+      expect(await failure(leave(said))).toBe("no error");
+      expect(await db.select().from(autopays)).toMatchObject([{ status: "ended", endReason: "stopped", endedAt: LATER, nextChargeOn: null }]);
+      expect((await getPaymentView(db, actor, enrollmentId, LATER)).step).toEqual({ kind: "pay", number: 2, amountMinor: 10000 });
+    });
+
+    test.each(leaving)("%s doesn't take it while the keys still work", async (_, leave) => {
+      await enrolledWith();
+      await running();
+      expect(await failure(leave(said))).toBe("autopays_running");
+      expect(await db.select().from(autopays)).toMatchObject([{ status: "active" }]);
+    });
+
+    test("nor does it while Safepay isn't answering, which proves nothing", async () => {
+      await enrolledWith();
+      await running();
+      fake.fault = "unreachable";
+      expect(await failure(disconnectSafepay(db, s.owner, LATER, said))).toBe("autopays_running");
+      expect(await db.select().from(autopays)).toMatchObject([{ status: "active" }]);
+    });
+  });
+
   test("switching an academy back on is never held up", async () => {
     await enrolledWith();
     await running();
@@ -176,6 +261,27 @@ describe("new keys for the same Safepay account", () => {
     fake.charge(sub, "COMPLETE", FEB);
     await checkPayments(db, enrollmentId, FEB);
     expect(await statuses()).toEqual(["paid", "paid", "due"]);
+  });
+
+  test("don't lose a student who is on Safepay's page: a payment made there counts", async () => {
+    await enrolledWith(DEPOSIT);
+    const ref = (await press()).get("tracker")!;
+    const next = fake.replaceKeys((await savedAccount())!.publicKey);
+    fake.pay(ref);
+    await connectSafepay(db, s.owner, keysOf(next), after(0.1));
+    expect(await savedAccount()).toMatchObject({ publicKey: next.publicKey, connectedAt: NOW });
+    await checkPayments(db, enrollmentId, after(0.1));
+    expect(await statuses()).toEqual(["paid", "due", "due", "due"]);
+  });
+
+  test("nor one who is approving automatic payments there", async () => {
+    await enrolledWith();
+    const planId = await openApproval();
+    const next = fake.replaceKeys((await savedAccount())!.publicKey);
+    fake.approve(planId);
+    await connectSafepay(db, s.owner, keysOf(next), after(0.1));
+    await checkPayments(db, enrollmentId, after(0.1));
+    expect(await statuses()).toEqual(["paid", "due", "due"]);
   });
 });
 

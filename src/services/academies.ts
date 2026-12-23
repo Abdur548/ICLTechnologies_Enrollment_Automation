@@ -4,7 +4,7 @@ import { academies, courses, enrollments, users } from "@/db/schema";
 import { can, type Actor } from "@/domain/permissions";
 import { issueLink, normalEmail } from "./auth";
 import { ForbiddenError, ValidationError } from "./errors";
-import { stopTakingPayments } from "./safepay/connection";
+import { assertNoPaymentsRunning, stopTakingPayments } from "./safepay/connection";
 
 export type NewAcademy = {
   name: string;
@@ -40,7 +40,11 @@ export async function createAcademy(
 export async function setAcademyActive(db: Db, actor: Actor, academyId: string, active: boolean, now: Date = new Date()): Promise<void> {
   requireAdmin(actor);
   if (!active) await stopTakingPayments(db, academyId, now);
-  await db.update(academies).set({ active }).where(eq(academies.id, academyId));
+  await db.transaction(async (tx) => {
+    await tx.update(academies).set({ active }).where(eq(academies.id, academyId));
+    // This change keeps students from being sent to Safepay, so now nobody new can turn up any more.
+    if (!active) await assertNoPaymentsRunning(tx, academyId, now);
+  });
 }
 
 export type AcademySettingsPatch = {

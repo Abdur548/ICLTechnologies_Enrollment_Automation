@@ -1,13 +1,13 @@
-import { and, countDistinct, eq, gte, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, countDistinct, desc, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { isUniqueViolation } from "@/db/errors";
 import { autopays, enrollments, safepayAccounts, safepayPayments } from "@/db/schema";
 import type { Actor } from "@/domain/permissions";
 import { academyOf, loadAcademy } from "../access";
 import { ForbiddenError, ValidationError } from "../errors";
-import { sealSecret } from "../secrets";
+import { opens, sealSecret } from "../secrets";
 import { appUrl } from "../tokens";
-import { isSafepayConnected, savedAccount, siteEnv } from "./accounts";
+import { isSafepayConnected, safepayAccountOf, savedAccount, siteEnv } from "./accounts";
 import { closeCheckout } from "./checkout";
 import { safepayApi, SafepayError, type SafepayApi } from "./client";
 import { safepayEnv, type SafepayEnv } from "./config";
@@ -28,7 +28,7 @@ function requireOwner(actor: Actor): string {
   return academyOf(actor);
 }
 
-const refused = (e: unknown) => e instanceof SafepayError && e.status !== null && e.status >= 400 && e.status < 500;
+const refused = (e: unknown) => e instanceof SafepayError && (e.refused || e.keysRejected);
 const looksLikeAKey = (text: string) => /^[\x21-\x7e]+$/.test(text);
 
 /** Ask Safepay whether it knows these keys, and that both belong to the same account. */
@@ -45,13 +45,18 @@ async function checkKeys(keys: { publicKey: string; secretKey: string }, env: Sa
   return api;
 }
 
-/** Whether these keys open the account where this academy's automatic payments run. */
-async function opensOurAccount(db: Db, academyId: string, api: SafepayApi): Promise<boolean> {
-  const [running] = await db.select({ id: autopays.subscriptionId }).from(autopays)
-    .where(and(eq(autopays.academyId, academyId), MAY_CHARGE, isNotNull(autopays.subscriptionId))).limit(1);
-  if (!running) return false;
+/**
+ * Whether these keys open the account the academy uses now: Safepay then knows the last thing we
+ * made there. False too when we haven't made anything yet, and then it makes no difference.
+ */
+async function opensOurAccount(db: Db, current: typeof safepayAccounts.$inferSelect, api: SafepayApi): Promise<boolean> {
+  const madeThere = (row: typeof autopays | typeof safepayPayments) => and(eq(row.academyId, current.academyId), gte(row.openedAt, current.connectedAt));
+  const [approval] = await db.select().from(autopays).where(madeThere(autopays)).orderBy(desc(autopays.openedAt)).limit(1);
+  const [payment] = await db.select().from(safepayPayments).where(and(madeThere(safepayPayments), isNull(safepayPayments.autopayId)))
+    .orderBy(desc(safepayPayments.openedAt)).limit(1);
+  if (!approval && !payment) return false;
   try {
-    await api.getSubscription(running.id!);
+    await (approval ? api.getPlan(approval.planId) : api.getPayment(payment.ref));
     return true;
   } catch (e) {
     if (refused(e)) return false;
@@ -59,13 +64,16 @@ async function opensOurAccount(db: Db, academyId: string, api: SafepayApi): Prom
   }
 }
 
+/** What the owner says about an account that Safepay no longer lets us into: nothing there will charge a student again. */
+type Said = { cancelledThere?: boolean };
+
 /**
  * Save an academy's Safepay keys, once Safepay itself has accepted them. New keys for the same
  * account change nothing else. Moving to a different account is refused while students are paying
  * through the old one.
  */
 export async function connectSafepay(
-  db: Db, actor: Actor, input: { publicKey: string; secretKey: string; webhookSecret: string | null }, now: Date = new Date(),
+  db: Db, actor: Actor, input: { publicKey: string; secretKey: string; webhookSecret: string | null } & Said, now: Date = new Date(),
 ): Promise<void> {
   const academy = await loadAcademy(db, requireOwner(actor));
   const env = siteEnv();
@@ -76,21 +84,22 @@ export async function connectSafepay(
   const keys = { publicKey: input.publicKey.trim(), secretKey: input.secretKey.trim() };
   const api = await checkKeys(keys, env);
   const current = await savedAccount(db, academy.id);
-  const same = current && (current.publicKey === keys.publicKey || (await opensOurAccount(db, academy.id, api))) ? current : null;
+  const same = current && (current.publicKey === keys.publicKey || (await opensOurAccount(db, current, api))) ? current : null;
 
   const given = input.webhookSecret?.trim();
-  const webhookSecret = given ? sealSecret(given, academy.id) : (same?.webhookSecret ?? null);
+  const kept = same?.webhookSecret && opens(same.webhookSecret, academy.id) ? same.webhookSecret : null;
+  const webhookSecret = given ? sealSecret(given, academy.id) : kept;
   if (env === "production" && !webhookSecret) {
     throw new ValidationError("webhook_secret_required", "Add the shared secret from Developers > Endpoints. The live site needs it.");
   }
-  if (!same) await stopTakingPayments(db, academy.id, now);
+  if (!same) await ownerLeaves(db, academy.id, input, now);
 
   const account = {
     environment: env, publicKey: keys.publicKey, secretKey: sealSecret(keys.secretKey, academy.id), webhookSecret, connectedAt: same?.connectedAt ?? now,
   };
   try {
     await db.transaction(async (tx) => {
-      if (!same) await forgetUnfinished(tx, academy.id, now);
+      if (!same) await leaveAccount(tx, academy.id, now);
       await tx.insert(safepayAccounts).values({ academyId: academy.id, ...account }).onConflictDoUpdate({ target: safepayAccounts.academyId, set: account });
     });
   } catch (e) {
@@ -100,11 +109,11 @@ export async function connectSafepay(
 }
 
 /** Forget the academy's keys. Refused while students are paying through that account. */
-export async function disconnectSafepay(db: Db, actor: Actor, now: Date = new Date()): Promise<void> {
+export async function disconnectSafepay(db: Db, actor: Actor, now: Date = new Date(), said: Said = {}): Promise<void> {
   const academyId = requireOwner(actor);
-  await stopTakingPayments(db, academyId, now);
+  await ownerLeaves(db, academyId, said, now);
   await db.transaction(async (tx) => {
-    await forgetUnfinished(tx, academyId, now);
+    await leaveAccount(tx, academyId, now);
     await tx.delete(safepayAccounts).where(eq(safepayAccounts.academyId, academyId));
   });
 }
@@ -129,15 +138,21 @@ export async function assertNoPaymentsRunning(db: Db, academyId: string, now: Da
   // Safepay's test mode charges nobody, so what was tried out there doesn't hold up a live site.
   if (!account || (account.environment === "sandbox" && safepayEnv() === "production")) return;
 
-  const [running] = await db.select({ students: countDistinct(enrollments.studentId) }).from(autopays)
-    .innerJoin(enrollments, eq(enrollments.id, autopays.enrollmentId))
-    .where(and(eq(autopays.academyId, academyId), MAY_CHARGE));
-  if (running.students > 0) {
+  const students = await stillCharged(db, academyId);
+  if (students > 0) {
     throw new ValidationError("autopays_running",
-      `Automatic payments are still running for ${running.students} of this academy's students. Stop them first: they would be charged without notice.`);
+      `Automatic payments are still running for ${students} of this academy's students. Stop them first: they would be charged without notice.`);
   }
   // Safepay's pages stop working an hour after we send somebody there.
   if ((await unfinishedSince(db, academyId, new Date(now.getTime() - HOUR_MS))).length > 0) throw inProgress();
+}
+
+/** How many students Safepay may still charge by itself. */
+async function stillCharged(db: Db, academyId: string): Promise<number> {
+  const [{ students }] = await db.select({ students: countDistinct(enrollments.studentId) }).from(autopays)
+    .innerJoin(enrollments, eq(enrollments.id, autopays.enrollmentId))
+    .where(and(eq(autopays.academyId, academyId), MAY_CHARGE));
+  return students;
 }
 
 const inProgress = () => new ValidationError("payment_in_progress", "A student is paying right now. Try again in an hour.");
@@ -154,12 +169,12 @@ async function unfinishedSince(db: Db, academyId: string, since: Date): Promise<
 /**
  * Before an academy leaves its Safepay account, or is switched off. Nothing may be running. What
  * students started lately and didn't finish is looked at once more, and closed at Safepay: it
- * tries a declined first charge again the next day, and nobody would be here to notice.
+ * tries a declined first charge again for three days, and nobody would be here to notice.
  */
 export async function stopTakingPayments(db: Db, academyId: string, now: Date): Promise<void> {
   await assertNoPaymentsRunning(db, academyId, now);
   if (!(await isSafepayConnected(db, academyId))) return;
-  const unfinished = await unfinishedSince(db, academyId, new Date(now.getTime() - 2 * DAY_MS)); // nothing comes of older ones
+  const unfinished = await unfinishedSince(db, academyId, new Date(now.getTime() - 4 * DAY_MS)); // nothing comes of older ones
   if (unfinished.length === 0) return;
   try {
     for (let i = 0; i < unfinished.length; i += AT_ONCE) {
@@ -172,9 +187,49 @@ export async function stopTakingPayments(db: Db, academyId: string, now: Date): 
   await assertNoPaymentsRunning(db, academyId, now); // one of them may have gone through after all
 }
 
-/** The next account knows nothing about what was started with this one, so students start again. */
-async function forgetUnfinished(tx: Db, academyId: string, now: Date): Promise<void> {
-  await tx.update(autopays).set({ status: "ended", endReason: "abandoned", endedAt: now })
-    .where(and(eq(autopays.academyId, academyId), ne(autopays.status, "ended")));
-  await tx.update(safepayPayments).set({ status: "abandoned" }).where(and(eq(safepayPayments.academyId, academyId), eq(safepayPayments.status, "open")));
+/**
+ * When the owner wants to leave. If Safepay no longer accepts the keys of the account they are
+ * leaving, we can't stop anything there, and only they can know that it is over. While the keys
+ * work, their word isn't needed, and isn't taken.
+ */
+async function ownerLeaves(db: Db, academyId: string, { cancelledThere = false }: Said, now: Date): Promise<void> {
+  const account = await safepayAccountOf(db, academyId);
+  const students = account ? await stillCharged(db, academyId) : 0;
+  if (account && students > 0 && (await account.api.token().then(() => false, (e: unknown) => e instanceof SafepayError && e.keysRejected))) {
+    if (!cancelledThere) {
+      throw new ValidationError("account_lost",
+        `Automatic payments are still running for ${students} of your students, and we can't stop them: Safepay no longer accepts the keys we have. Enter new keys from the same Safepay account. If that account is closed, tick the box below and try again.`);
+    }
+    await db.transaction(async (tx) => {
+      await lockUnfinished(tx, academyId);
+      await tx.update(autopays)
+        .set({ status: "ended", endReason: sql`coalesce(${autopays.endReason}, 'stopped')`, endedAt: now, nextChargeOn: null })
+        .where(and(eq(autopays.academyId, academyId), MAY_CHARGE));
+    });
+  }
+  await stopTakingPayments(db, academyId, now);
+}
+
+/**
+ * The last step of leaving an account, in the same transaction as the change itself. Its lock keeps
+ * students from being sent to Safepay meanwhile (see holdAccount), so what we find here is final.
+ * The next account knows nothing about what was started with this one, so students start again.
+ */
+async function leaveAccount(tx: Db, academyId: string, now: Date): Promise<void> {
+  await tx.select({ academyId: safepayAccounts.academyId }).from(safepayAccounts).where(eq(safepayAccounts.academyId, academyId)).for("update");
+  await lockUnfinished(tx, academyId);
+  await assertNoPaymentsRunning(tx, academyId, now);
+  await tx.update(autopays).set({ status: "ended", endReason: "abandoned", endedAt: now }).where(notEnded(academyId));
+  await tx.update(safepayPayments).set({ status: "abandoned" }).where(stillOpen(academyId));
+}
+
+const notEnded = (academyId: string) => and(eq(autopays.academyId, academyId), ne(autopays.status, "ended"));
+const stillOpen = (academyId: string) => and(eq(safepayPayments.academyId, academyId), eq(safepayPayments.status, "open"));
+
+/** Lock every enrollment that has something at Safepay, so that no check changes it meanwhile. */
+async function lockUnfinished(tx: Db, academyId: string): Promise<void> {
+  const approvals = await tx.select({ id: autopays.enrollmentId }).from(autopays).where(notEnded(academyId));
+  const payments = await tx.select({ id: safepayPayments.enrollmentId }).from(safepayPayments).where(stillOpen(academyId));
+  const ids = [...approvals, ...payments].map((x) => x.id);
+  if (ids.length > 0) await tx.select({ id: enrollments.id }).from(enrollments).where(inArray(enrollments.id, ids)).orderBy(enrollments.id).for("update");
 }

@@ -1,5 +1,6 @@
 "use server";
 
+import { redirect } from "next/navigation";
 import { act, devLink, optStr, str, withParam } from "@/lib/actions";
 import { requireStaff } from "@/lib/staff";
 import { localInputToUtc, parseMinutesList, parseMoney } from "@/domain/format";
@@ -130,17 +131,30 @@ export async function saveSettingsAction(fd: FormData) {
     }), "/app/settings?ok=Saved");
 }
 
+const cancelledThere = (fd: FormData) => fd.get("cancelledThere") === "on";
+
+/** Once Safepay has stopped accepting the old account's keys, Settings asks the owner whether that account is over. */
+async function askingIfLost(work: Promise<void>): Promise<void> {
+  try {
+    await work;
+  } catch (e) {
+    if (e instanceof ValidationError && e.code === "account_lost") redirect(withParam("/app/settings?lost=1", "error", e.message));
+    throw e;
+  }
+}
+
 export async function connectSafepayAction(fd: FormData) {
   const { actor, db } = await requireStaff();
   await act("/app/settings", () =>
-    connectSafepay(db, actor, {
-      publicKey: str(fd, "publicKey"), secretKey: str(fd, "secretKey"), webhookSecret: optStr(fd, "webhookSecret"),
-    }), "/app/settings?ok=Safepay connected. Students can now pay by card.");
+    askingIfLost(connectSafepay(db, actor, {
+      publicKey: str(fd, "publicKey"), secretKey: str(fd, "secretKey"), webhookSecret: optStr(fd, "webhookSecret"), cancelledThere: cancelledThere(fd),
+    })), "/app/settings?ok=Safepay connected. Students can now pay by card.");
 }
 
-export async function disconnectSafepayAction() {
+export async function disconnectSafepayAction(fd: FormData) {
   const { actor, db } = await requireStaff();
-  await act("/app/settings", () => disconnectSafepay(db, actor), "/app/settings?ok=Safepay disconnected");
+  await act("/app/settings", () =>
+    askingIfLost(disconnectSafepay(db, actor, new Date(), { cancelledThere: cancelledThere(fd) })), "/app/settings?ok=Safepay disconnected");
 }
 
 export async function inviteTeacherAction(fd: FormData) {

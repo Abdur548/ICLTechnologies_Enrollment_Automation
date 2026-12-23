@@ -89,6 +89,14 @@ describe("connecting an academy's Safepay account", () => {
     expect(await safepayAccountOf(db, s.academy.id)).toMatchObject({ connectedAt: NOW, webhookSecret: "second" });
   });
 
+  test("once this site's own key is lost, entering the same keys again is enough", async () => {
+    const keys = fake.account();
+    await connectSafepay(db, s.owner, { ...keys, webhookSecret: "first" }, NOW);
+    vi.stubEnv("SECRETS_KEY", Buffer.alloc(32, 9).toString("base64"));
+    await connectSafepay(db, s.owner, keysOf(keys), NOW);
+    expect(await safepayAccountOf(db, s.academy.id)).toMatchObject({ publicKey: keys.publicKey, webhookSecret: null }); // nobody can read that one any more
+  });
+
   test("new keys replace the old ones, and disconnecting removes them", async () => {
     await connectSafepay(db, s.owner, keysOf(fake.account()), NOW);
     const next = fake.account();

@@ -104,6 +104,17 @@ describe("approving automatic payments", () => {
     expect([...fake.plans.values()].map((p) => [p.trial_period_days, p.archived])).toEqual([[31, true], [30, false]]);
   });
 
+  test("a plan that is closed at Safepay can't be approved any more, so there is a new one", async () => {
+    await enrolledWith();
+    await start();
+    const [first] = await myAutopays();
+    fake.plans.get(first.planId)!.archived = true; // in its dashboard, or by us when something went wrong half way
+    const planId = (await start()).searchParams.get("plan_id")!;
+    expect(planId).not.toBe(first.planId);
+    expect(fake.plans.get(planId)).toMatchObject({ archived: false });
+    expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "abandoned" }, { status: "awaiting_approval", planId }]);
+  });
+
   test("in the sandbox, charges can come minutes apart and start at once", async () => {
     vi.stubEnv("SAFEPAY_TEST_INTERVAL_MINUTES", "3");
     await enrolledWith(DEPOSIT);
@@ -155,6 +166,15 @@ describe("paying one instalment", () => {
     const second = (await start()).searchParams.get("tracker")!;
     expect(second).not.toBe(first);
     expect((await myPayments()).map((p) => [p.ref, p.status])).toEqual([[first, "abandoned"], [second, "open"]]);
+  });
+
+  test("nobody is sent to pay into somebody else's Safepay account", async () => {
+    await enrolledWith(DEPOSIT);
+    const money = { amount: 5001, currency: "PKR" };
+    const theirs = { token: "track_theirs", client: "sec_somebody-else", state: "TRACKER_STARTED", purchase_totals: { quote_amount: money } };
+    fake.intercept = async (method, path) => (method === "POST" && path === "/order/payments/v3/" ? Response.json({ data: { tracker: theirs } }) : undefined);
+    expect(await failure(start())).toBe("SafepayError");
+    expect(await myPayments()).toEqual([]);
   });
 
   test("a course paid in one go is one payment", async () => {

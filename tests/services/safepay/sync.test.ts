@@ -258,7 +258,6 @@ describe("one payment", () => {
   test.each([
     ["for another amount", { amount: 100 }],
     ["in another currency", { currency: "USD" }],
-    ["made to somebody else's Safepay account", { client: "sec_somebody-else" }],
   ])("a payment %s enrolls nobody", async (_, wrong) => {
     await enrolledWith(DEPOSIT);
     const ref = await openPayment();

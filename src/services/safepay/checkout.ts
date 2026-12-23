@@ -11,7 +11,8 @@ import { seatsTaken } from "../enrollment";
 import { NotFoundError, ValidationError } from "../errors";
 import { lockEnrollment } from "../payments";
 import { appUrl } from "../tokens";
-import { openedWith, safepayAccountOf, type SafepayAccount } from "./accounts";
+import { holdAccount, openedWith, safepayAccountOf, type SafepayAccount } from "./accounts";
+import { SafepayError } from "./client";
 import { testIntervalMinutes } from "./config";
 import { loadPayments, type EnrollmentPayments } from "./load";
 import { reportingRejectedKeys } from "./notices";
@@ -105,12 +106,15 @@ async function toSafepay(db: Db, actor: Actor, account: SafepayAccount, before: 
 const returnTo = (enrollmentId: string) => ({ returnUrl: appUrl(`/me/pay/${enrollmentId}/done`), cancelUrl: appUrl(`/me/pay/${enrollmentId}`) });
 
 /**
- * The enrollment again, locked, just before we keep what we are about to send the student to. The
- * owner may have taken this payment by hand while Safepay was answering.
+ * The enrollment again, locked, just before we keep what we are about to send the student to. While
+ * Safepay was answering, the owner may have taken this payment by hand or left this Safepay account.
  */
-async function ifStillNext(tx: Db, enrollmentId: string, step: PaymentStep): Promise<EnrollmentPayments> {
-  await lockEnrollment(tx, enrollmentId);
-  const p = await loadPayments(tx, enrollmentId);
+async function ifStillNext(tx: Db, account: SafepayAccount, before: EnrollmentPayments, step: PaymentStep): Promise<EnrollmentPayments> {
+  if (!(await holdAccount(tx, before.academy.id, account))) {
+    throw new ValidationError("payment_changed", "This academy has just changed how it takes payments. Try again.");
+  }
+  await lockEnrollment(tx, before.enrollment.id);
+  const p = await loadPayments(tx, before.enrollment.id);
   if (isDeepStrictEqual(nextPaymentStep(p.plan, p.agreed, p.autopays), step)) return p;
   throw new ValidationError("payment_changed", "Your payments have just been updated. Check what is left to pay.");
 }
@@ -119,26 +123,29 @@ async function ifStillNext(tx: Db, enrollmentId: string, step: PaymentStep): Pro
 async function openPayment(db: Db, account: SafepayAccount, p: EnrollmentPayments, step: Step<"pay">, now: Date): Promise<string> {
   const { api } = account;
   const enrollmentId = p.enrollment.id;
-  const openIn = (of: EnrollmentPayments) => of.payments.find((x) => x.number === step.number && x.status === "open");
-  const open = openIn(p); // and the check found it still unpaid
-  const usable = open && open.amountMinor === step.amountMinor && openedWith(account, open);
 
-  let ref: string;
-  if (usable) {
-    ref = open.ref;
-    await db.update(safepayPayments).set({ openedAt: now }).where(eq(safepayPayments.ref, ref));
-  } else {
-    if (open) await db.update(safepayPayments).set({ status: "abandoned" }).where(and(eq(safepayPayments.ref, open.ref), eq(safepayPayments.status, "open")));
-    const made = await api.createPayment({ amountMinor: step.amountMinor, orderId: `${enrollmentId}:${step.number}` });
-    ref = await db.transaction(async (tx) => {
-      const other = openIn(await ifStillNext(tx, enrollmentId, step));
-      if (other) return other.ref; // another tab got there first: send this one to the same payment
+  /** The payment they have open already, which the check found still unpaid. One that no longer fits is given up. */
+  async function reopened(tx: Db): Promise<string | null> {
+    const { payments } = await ifStillNext(tx, account, p, step);
+    const open = payments.find((x) => x.number === step.number && x.status === "open");
+    if (!open) return null;
+    const fits = open.amountMinor === step.amountMinor && openedWith(account, open);
+    await tx.update(safepayPayments).set(fits ? { openedAt: now } : { status: "abandoned" }).where(eq(safepayPayments.ref, open.ref));
+    return fits ? open.ref : null;
+  }
+  async function opened(): Promise<string> {
+    const { ref, publicKey } = await api.createPayment({ amountMinor: step.amountMinor, orderId: `${enrollmentId}:${step.number}` });
+    if (publicKey !== account.publicKey) throw new SafepayError("POST", "/order/payments/v3/", 200, "opened a payment in somebody else's account");
+    return db.transaction(async (tx) => {
+      const other = await reopened(tx); // another tab may have got there first: send this one to the same payment
+      if (other) return other;
       await tx.insert(safepayPayments).values({
-        ref: made.ref, academyId: p.academy.id, enrollmentId, number: step.number, amountMinor: step.amountMinor, status: "open", openedAt: now,
+        ref, academyId: p.academy.id, enrollmentId, number: step.number, amountMinor: step.amountMinor, status: "open", openedAt: now,
       });
-      return made.ref;
+      return ref;
     });
   }
+  const ref = (await db.transaction(reopened)) ?? (await opened());
   return api.paymentUrl({ ref, token: await api.token(), ...returnTo(enrollmentId) });
 }
 
@@ -148,35 +155,47 @@ async function openApproval(db: Db, account: SafepayAccount, p: EnrollmentPaymen
   const enrollmentId = p.enrollment.id;
   const trialDays = testIntervalMinutes() ? 0 : trialDaysUntil(step.firstDueDate, todayIn(p.academy.timeZone, now));
   const terms = { firstNumber: step.firstNumber, count: step.count, amountMinor: step.amountMinor, trialDays };
-  const waitingIn = (of: EnrollmentPayments) => of.autopays.find((x) => x.status === "awaiting_approval");
-  const waiting = waitingIn(p);
-  const usable = waiting && openedWith(account, waiting)
-    && (Object.keys(terms) as (keyof typeof terms)[]).every((key) => waiting[key] === terms[key]);
+  const fits = (x: Autopay) => openedWith(account, x) && (Object.keys(terms) as (keyof typeof terms)[]).every((key) => x[key] === terms[key]);
 
-  let approval: Pick<Autopay, "id" | "planId"> | undefined;
-  if (usable) {
-    approval = waiting;
-    await db.update(autopays).set({ openedAt: now }).where(eq(autopays.id, waiting.id));
-  } else {
-    if (waiting && !(await dropApproval(db, account, waiting, now))) throw stillProcessing();
+  /** The approval they have open already. */
+  async function reopened(tx: Db): Promise<Autopay | null> {
+    const open = (await ifStillNext(tx, account, p, step)).autopays.find((x) => x.status === "awaiting_approval" && fits(x));
+    if (!open) return null;
+    await tx.update(autopays).set({ openedAt: now }).where(eq(autopays.id, open.id));
+    return open;
+  }
+  async function opened(): Promise<Pick<Autopay, "id" | "planId">> {
     const id = randomUUID();
     const planId = await api.createPlan({
       name: `${p.course.name}, ${step.count} payment${step.count === 1 ? "" : "s"}`, product: `icl-${id}`,
       amountMinor: step.amountMinor, cycles: step.count, trialDays,
     });
+    let approval: Pick<Autopay, "id" | "planId"> | undefined;
     try {
       approval = await db.transaction(async (tx) => {
-        const other = waitingIn(await ifStillNext(tx, enrollmentId, step));
-        if (other) return other; // another tab got there first: send this one to the same plan
+        const other = await reopened(tx); // another tab may have got there first: send this one to the same plan
+        if (other) return other;
         await tx.insert(autopays).values({ id, academyId: p.academy.id, enrollmentId, planId, ...terms, status: "awaiting_approval", openedAt: now });
         return { id, planId };
       });
+      return approval;
     } finally {
       if (approval?.id !== id) await api.archivePlan(planId);
     }
   }
+  const waiting = p.autopays.find((x) => x.status === "awaiting_approval");
+  const usable = waiting !== undefined && fits(waiting) && (await isOpen(account, waiting.planId));
+  if (waiting && !usable && !(await dropApproval(db, account, waiting, now))) throw stillProcessing();
+  const approval = (usable ? await db.transaction(reopened) : null) ?? (await opened());
   return api.approvalUrl({ planId: approval.planId, reference: approval.id, token: await api.token(), ...returnTo(enrollmentId) });
 }
+
+/** A plan may have been closed in Safepay's dashboard, or by us when something then went wrong half way. */
+const isOpen = (account: SafepayAccount, planId: string) =>
+  account.api.getPlan(planId).then((plan) => plan.open, (e: unknown) => {
+    if (e instanceof SafepayError && e.refused) return false; // it doesn't know the plan any more
+    throw e;
+  });
 
 /**
  * See what became of everything a student has started at Safepay, and close an approval they didn't

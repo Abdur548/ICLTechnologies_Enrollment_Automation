@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { safepayAccounts } from "@/db/schema";
+import { academies, safepayAccounts } from "@/db/schema";
 import { canKeepSecrets, openSecret } from "../secrets";
 import { safepayApi, type SafepayApi } from "./client";
 import { safepayEnv, type SafepayEnv } from "./config";
@@ -23,6 +23,18 @@ export async function savedAccount(db: Db, academyId: string): Promise<typeof sa
 
 export async function isSafepayConnected(db: Db, academyId: string): Promise<boolean> {
   return (await savedAccount(db, academyId)) !== null;
+}
+
+/**
+ * Whether the academy still takes payments through this account, and keeps it that way until the
+ * transaction ends. Call it before saving what a student is about to be sent to: the owner may have
+ * left the account while Safepay was answering. Take this lock first, then the enrollment's.
+ */
+export async function holdAccount(tx: Db, academyId: string, account: SafepayAccount): Promise<boolean> {
+  const [row] = await tx.select({ connectedAt: safepayAccounts.connectedAt, active: academies.active }).from(safepayAccounts)
+    .innerJoin(academies, eq(academies.id, safepayAccounts.academyId))
+    .where(eq(safepayAccounts.academyId, academyId)).for("share");
+  return row !== undefined && row.active && row.connectedAt.getTime() === account.connectedAt.getTime();
 }
 
 /** An academy's own way to talk to Safepay, or null when it has none on this site. */

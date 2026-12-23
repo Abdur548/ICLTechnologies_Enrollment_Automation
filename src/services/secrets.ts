@@ -25,6 +25,16 @@ export function sealSecret(plain: string, context: string): string {
   return Buffer.concat([nonce, cipher.getAuthTag(), sealed]).toString("base64");
 }
 
+/** False for a secret sealed with a SECRETS_KEY this site no longer has. */
+export function opens(sealed: string, context: string): boolean {
+  try {
+    openSecret(sealed, context);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Throws unless the secret was sealed with this site's key, for this context, and hasn't been changed since. */
 export function openSecret(sealed: string, context: string): string {
   const bytes = Buffer.from(sealed, "base64");

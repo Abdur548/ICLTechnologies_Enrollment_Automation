@@ -10,6 +10,8 @@ import { safepayHosts, testIntervalMinutes, type SafepayEnv } from "./config";
 export type SafepayPayment = { ref: string; publicKey: string; state: string; amountMinor: number; currency: string };
 export type SafepaySubscription = { id: string; planId: string; status: string; createdAt: Date; nextChargeAt: Date | null };
 export type SafepayCharge = { ref: string; status: string; amountMinor: number; currency: string; at: Date; failure: string | null };
+/** `open`: students can still approve it. */
+export type SafepayPlan = { amountMinor: number; currency: string; cycles: number; open: boolean };
 export type SafepayApi = ReturnType<typeof safepayApi>;
 
 const ANSWER_WITHIN_MS = 8_000;
@@ -57,7 +59,11 @@ const paymentAnswer = z.object({
   }),
 });
 const planAnswer = z.object({
-  data: z.object({ plan: z.object({ amount: whole, currency: z.string(), number_of_billing_cycles: whole }) }),
+  data: z.object({
+    plan: z.object({
+      amount: whole, currency: z.string(), number_of_billing_cycles: whole, active: z.boolean().nullish(), archived: z.boolean().nullish(),
+    }),
+  }),
 });
 const subscription = z
   .object({ token: z.string(), plan_id: z.string(), status: z.string(), created_at: moment, trial_end_date: maybeMoment, current_period_end_date: maybeMoment })
@@ -154,6 +160,13 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
     ref: t.token, publicKey: t.client, state: t.state, amountMinor: t.purchase_totals.quote_amount.amount, currency: t.purchase_totals.quote_amount.currency,
   });
 
+  async function getPlan(planId: string): Promise<SafepayPlan> {
+    const { plan } = (await call(planAnswer, "GET", planPath(planId))).data;
+    return {
+      amountMinor: plan.amount, currency: plan.currency, cycles: plan.number_of_billing_cycles, open: plan.active !== false && plan.archived !== true,
+    };
+  }
+
   async function archivePlan(planId: string): Promise<void> {
     try {
       await call(anything, "DELETE", planPath(planId));
@@ -192,13 +205,15 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
         number_of_billing_cycles: input.cycles, trial_period_days: minutes ? 0 : input.trialDays, active: true,
       });
       // To Safepay, 0 cycles means "charge forever". Never use a plan that isn't exactly what we asked for.
-      const { plan } = (await call(planAnswer, "GET", planPath(data.plan_id))).data;
-      if (plan.amount !== input.amountMinor || plan.currency !== "PKR" || plan.number_of_billing_cycles !== input.cycles) {
+      const plan = await getPlan(data.plan_id);
+      if (plan.amountMinor !== input.amountMinor || plan.currency !== "PKR" || plan.cycles !== input.cycles) {
         await archivePlan(data.plan_id);
         throw new SafepayError("POST", "/client/plans/v1/", 200, "made a different plan from the one we asked for");
       }
       return data.plan_id;
     },
+
+    getPlan,
 
     /** Stops new approvals of a plan. Subscriptions it already has go on. */
     archivePlan,

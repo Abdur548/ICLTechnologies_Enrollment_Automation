@@ -38,7 +38,7 @@ type Found = {
 /** What the first look asked to stop: those Safepay agreed to, and those among them that nobody needed. */
 type Tried = { stopped: string[]; unneeded: string[] };
 /** One look, inside its transaction. `tried` is null the first time. */
-type Look = { tx: Db; p: EnrollmentPayments; account: SafepayAccount; now: Date; found: Found; tried: Tried | null };
+type Look = { tx: Db; p: EnrollmentPayments; now: Date; found: Found; tried: Tried | null };
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 1440 * MINUTE_MS;
@@ -166,7 +166,7 @@ async function look(db: Db, account: SafepayAccount, enrollmentId: string, now: 
   const justApproved = await db.transaction(async (tx) => {
     await lockEnrollment(tx, enrollmentId);
     const p = await loadPayments(tx, enrollmentId); // again: another check may have finished since
-    const current: Look = { tx, p, account, now, found, tried };
+    const current: Look = { tx, p, now, found, tried };
     for (const payment of p.payments) {
       const answer = answers.payments.get(payment.ref);
       if (answer) await recordPayment(current, payment, answer);
@@ -208,11 +208,11 @@ async function askSafepay(account: SafepayAccount, p: EnrollmentPayments, now: D
 }
 
 /** A one-off payment: record it once Safepay has the money, or give it up. */
-async function recordPayment({ tx, p, account, now, found: { outcome } }: Look, payment: Payment, answer: SafepayPayment): Promise<void> {
+async function recordPayment({ tx, p, now, found: { outcome } }: Look, payment: Payment, answer: SafepayPayment): Promise<void> {
   if (payment.status !== "open" && payment.status !== "abandoned") return; // already recorded
   const save = (values: Partial<Payment>) => tx.update(safepayPayments).set(values).where(eq(safepayPayments.ref, payment.ref));
   if (answer.state === PAID) {
-    const right = answer.publicKey === account.publicKey && answer.currency === "PKR" && answer.amountMinor === payment.amountMinor;
+    const right = answer.currency === "PKR" && answer.amountMinor === payment.amountMinor;
     const status = right ? await settle(tx, p, { ref: payment.ref, number: payment.number!, amountMinor: payment.amountMinor, at: now }) : "mismatch";
     await save({ status, paidAt: now });
     await reportUnlessApplied(tx, p, status, { ...answer, reference: payment.ref }, now);
