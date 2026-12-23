@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DateTime } from "luxon";
 
 export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED";
@@ -260,6 +261,45 @@ export class FakeSafepay {
     const found = all.get(id);
     if (!found) throw new Error(`The Safepay stand-in has no ${id}`);
     return found;
+  }
+}
+
+/**
+ * The stand-in as a small web server, for the browser test: Safepay's calls, and the two pages a
+ * student is sent to, with a button for each thing they could do there.
+ */
+export function serveFakeSafepay(fake: FakeSafepay, port: number): Promise<void> {
+  const server = createServer((req, res) => {
+    serve(fake, req, res).catch((e: unknown) => res.writeHead(500).end(String(e)));
+  });
+  return new Promise((resolve, reject) => server.on("error", reject).listen(port, "127.0.0.1", resolve));
+}
+
+async function serve(fake: FakeSafepay, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const url = new URL(req.url!, "https://sandbox.api.getsafepay.com");
+  const given = (name: string) => url.searchParams.get(name)!;
+  const button = ({ "/embedded/": "Pay", "/checkout/auth/login": "Approve" } as Record<string, string>)[url.pathname];
+  if (button && req.method === "GET") {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(`<!doctype html>
+      <title>Safepay stand-in</title>
+      <h1>Safepay stand-in</h1>
+      <p>For automated tests only.</p>
+      <form method="post"><button>${button}</button></form>
+      <form action="${given("cancel_url")}"><button>Cancel</button></form>`);
+  } else if (button) {
+    const back = new URL(given("redirect_url"));
+    if (button === "Pay") {
+      fake.pay(given("tracker"));
+      back.searchParams.set("tracker", given("tracker"));
+    } else {
+      fake.approve(given("plan_id"));
+    }
+    res.writeHead(303, { location: back.href }).end();
+  } else {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const answered = await fake.fetch(url, { method: req.method, headers: req.headers as Record<string, string>, body: body || null });
+    res.writeHead(answered.status, { "content-type": "application/json" }).end(await answered.text());
   }
 }
 

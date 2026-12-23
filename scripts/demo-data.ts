@@ -8,22 +8,23 @@ import { hashPassword } from "@/services/passwords";
 import { addAssignment, addSessionSeries } from "@/services/schedule";
 
 export const DEMO_PASSWORD = "pass123";
-const TZ = "Europe/London";
+const TZ = "Asia/Karachi";
 
 /**
- * The local demo: "ICL Demo Academy" (code demo) with four accounts that sign in with "pass123",
- * their emails already confirmed, and an O Level Chemistry course taught by Hadi. Rows are written
- * directly, so no set-password or confirm-email messages are queued to the demo addresses.
- * Local and test databases only: pass123 is shorter than any password the app itself accepts.
+ * The local demo: "ICL Demo Academy" (code demo) in Pakistan, with four accounts that sign in with
+ * "pass123", their emails already confirmed, and an O Level Chemistry course taught by Hadi. Rows
+ * are written directly, so no set-password or confirm-email messages are queued to the demo
+ * addresses. Local and test databases only: pass123 is shorter than any password the app itself
+ * accepts. Returns the owner, who can connect Safepay.
  */
-export async function seedDemo(db: Db, now: Date = new Date()): Promise<void> {
+export async function seedDemo(db: Db, now: Date = new Date()): Promise<Actor> {
   const today = DateTime.fromISO(todayIn(TZ, now), { zone: TZ });
   const day = (n: number) => today.plus({ days: n }).toISODate()!;
   const account = { passwordHash: await hashPassword(DEMO_PASSWORD), emailVerifiedAt: now, createdAt: now };
 
   const [academy] = await db
     .insert(academies)
-    .values({ name: "ICL Demo Academy", slug: "demo", country: "GB", currency: "GBP", timeZone: TZ })
+    .values({ name: "ICL Demo Academy", slug: "demo", country: "PK", currency: "PKR", timeZone: TZ })
     .returning();
   await db.insert(users).values({ ...account, academyId: null, role: "admin", name: "Tabish", email: "tabish@gmail.com" });
   const [owner] = await db
@@ -44,7 +45,7 @@ export async function seedDemo(db: Db, now: Date = new Date()): Promise<void> {
   const asOwner: Actor = { userId: owner.id, role: "owner", academyId: academy.id, studentId: null };
   const { courseId } = await createCourse(db, asOwner, {
     name: "O Level Chemistry",
-    priceMinor: 30_000,
+    priceMinor: 30_000_00, // Rs 30,000
     startDate: day(0),
     endDate: day(7 * 12),
     paymentPlan: { kind: "equal", count: 3 },
@@ -62,4 +63,5 @@ export async function seedDemo(db: Db, now: Date = new Date()): Promise<void> {
     title: "Mole concept worksheet",
     dueAt: today.plus({ days: 5 }).set({ hour: 17 }).toJSDate(),
   });
+  return asOwner;
 }

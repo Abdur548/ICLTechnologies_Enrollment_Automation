@@ -10,6 +10,7 @@ export default defineConfig({
   use: { baseURL: `http://localhost:${PORT}`, trace: "retain-on-failure", channel: process.env.PW_CHANNEL ?? "chrome" },
   webServer: {
     command: "npx tsx scripts/e2e-server.ts",
+    env: { E2E_FAKE_SAFEPAY: "1" }, // a stand-in plays Safepay: no automated test ever calls the real one
     url: `http://localhost:${PORT}/login`,
     timeout: 240_000,
     reuseExistingServer: false,
