@@ -1,4 +1,5 @@
 import { PGlite } from "@electric-sql/pglite";
+import type { Logger } from "drizzle-orm/logger";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { createHash } from "node:crypto";
@@ -48,7 +49,7 @@ async function migratedServer(): Promise<PGlite> {
  * An empty database with every migration applied. Call it once per test: it clears what the test
  * before left, and that test's own handle stops working, so nothing it left running can reach here.
  */
-export async function createTestDb(): Promise<Db> {
+export async function createTestDb(logger?: Logger): Promise<Db> {
   server ??= migratedServer();
   const client = await server;
   const mine = ++latest;
@@ -63,5 +64,5 @@ export async function createTestDb(): Promise<Db> {
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  return drizzle(handle, { schema }) as unknown as Db;
+  return drizzle(handle, { schema, logger }) as unknown as Db;
 }

@@ -31,6 +31,10 @@ export class SafepayError extends Error {
   get keysRejected(): boolean {
     return this.status === 401 || this.status === 403;
   }
+  /** Safepay understood us and said no. Asking the same again won't help. */
+  get refused(): boolean {
+    return this.status !== null && this.status >= 400 && this.status < 500 && !this.keysRejected;
+  }
 }
 
 /** Safepay sends amounts and counts as numbers in some answers and as text in others. */
@@ -67,9 +71,11 @@ const subscription = z
 const charge = z
   .object({
     token: z.string(), status: z.string(), amount: whole, currency: z.string(), charged: maybeMoment, charge_at: moment, failures: z.array(z.unknown()).nullish(),
+    transaction_type: z.string().nullish(),
   })
-  .transform((c): SafepayCharge => ({
+  .transform((c): SafepayCharge & { refund: boolean } => ({
     ref: c.token, status: c.status, amountMinor: c.amount, currency: c.currency, at: c.charged ?? c.charge_at, failure: reasonOf(c.failures),
+    refund: (c.transaction_type ?? "PAYMENT") !== "PAYMENT",
   }));
 
 /** Safepay doesn't document what a failure holds, so take the first text that says why. */
@@ -203,23 +209,33 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
 
     getSubscription,
 
-    /** No more charges. Safepay won't cancel a subscription whose charge has failed, so that one is paused with its charges voided. */
+    /**
+     * No more charges. Safepay won't cancel a subscription whose charge has failed, or a paused one,
+     * so those are paused with their charges voided. A pause somebody made in Safepay's dashboard may
+     * be holding charges back for later, so it gets the same.
+     */
     async stopSubscription(id: string): Promise<SafepaySubscription> {
       try {
         await call(anything, "POST", `${subscriptionPath(id)}/cancel`, {});
       } catch (e) {
         if (!(e instanceof SafepayError) || e.status !== 406) throw e;
         const current = await getSubscription(id);
-        if (["over", "paused"].includes(phaseOf(current.status))) return current; // stopped already
-        await call(anything, "PUT", subscriptionPath(id), { pause_collection: { payment_collection_behavior: "MARK_VOID" } });
+        const phase = phaseOf(current.status);
+        if (phase === "over") return current;
+        try {
+          await call(anything, "PUT", subscriptionPath(id), { pause_collection: { payment_collection_behavior: "MARK_VOID" } });
+        } catch (e) {
+          if (phase === "paused" && e instanceof SafepayError && e.refused) return current; // it won't change the pause it has
+          throw e;
+        }
       }
       return getSubscription(id);
     },
 
-    /** Every automatic charge of a subscription, oldest first. */
+    /** Every automatic charge of a subscription, oldest first. Safepay lists refunds beside them, and those aren't charges. */
     async chargesOf(subscriptionId: string): Promise<SafepayCharge[]> {
-      const charges = await searchFor("transactions", "subscription_id", subscriptionId, charge);
-      return charges.sort((a, b) => a.at.getTime() - b.at.getTime());
+      const found = await searchFor("transactions", "subscription_id", subscriptionId, charge);
+      return found.filter((c) => !c.refund).map(({ refund: _, ...c }) => c).sort((a, b) => a.at.getTime() - b.at.getTime());
     },
 
     /** Safepay's page for one payment. */

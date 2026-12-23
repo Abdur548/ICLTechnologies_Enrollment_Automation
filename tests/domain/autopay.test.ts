@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  afterSafepay, autopayLabel, autopayLine, coveredNumbers, minutesBetweenChecks, nextPaymentStep, phaseOf, trialDaysUntil,
+  afterSafepay, autopayLabel, autopayLine, coveredNumbers, minutesBetweenChecks, nextPaymentStep, onItsWay, phaseOf, trialDaysUntil,
   type AutopayRange, type PlanLine,
 } from "@/domain/autopay";
 
@@ -102,6 +102,20 @@ describe("how often to ask Safepay again, in minutes (0: every run)", () => {
     expect(every({ status: "ended", openedAt: ago(2), endedAt: ago(1) })).toBe(0);
     expect(every({ status: "ended", openedAt: ago(30), endedAt: ago(24) })).toBe(1440);
     expect(every({ status: "ended", openedAt: ago(400), endedAt: ago(24 * 7 + 1) })).toBeNull();
+  });
+});
+
+describe("a charge on its way", () => {
+  const now = new Date("2027-01-10T10:00:00Z");
+  test.each([
+    ["being taken now", "QUEUED", -1, true],
+    ["due any minute", "READY", 4, true],
+    ["planned for tomorrow", "READY", 24 * 60, false],
+    ["still not settled after a day", "QUEUED", -24 * 60, false],
+    ["made", "COMPLETE", -1, false],
+    ["declined", "RETRY", -1, false],
+  ] as const)("%s", (_, status, minutes, expected) => {
+    expect(onItsWay({ status, at: new Date(now.getTime() + minutes * 60_000) }, now)).toBe(expected);
   });
 });
 

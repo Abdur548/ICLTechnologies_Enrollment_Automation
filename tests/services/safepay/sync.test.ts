@@ -10,7 +10,7 @@ import { readOutbox } from "@/services/outbox";
 import { recordInstalmentPayment } from "@/services/payments";
 import { getPaymentView, startCheckout } from "@/services/safepay/checkout";
 import { SafepayError } from "@/services/safepay/client";
-import { checkPayments } from "@/services/safepay/sync";
+import { checkDuePayments, checkPayments } from "@/services/safepay/sync";
 import type { ChargeStatus, FakeSafepay } from "../../helpers/fake-safepay";
 import { seedAcademy, type Seed } from "../../helpers/fixtures";
 import { confirmedEnrollment } from "../../helpers/flows";
@@ -139,6 +139,22 @@ describe("automatic payments", () => {
     expect((await plan()).map((l) => l.dueDate)).toEqual(["2027-01-10", "2027-02-11", "2027-03-11"]);
   });
 
+  test("while Safepay is taking a charge the dates stay as they are, and every run asks again", async () => {
+    await enrolledWith();
+    const sub = await approve();
+    await check();
+    const charge = fake.charge(sub, "QUEUED", FEB);
+    fake.setSubscription(sub, { nextChargeAt: MAR }); // Safepay may have moved on to the next month already
+    await check(FEB);
+    expect((await plan()).map((l) => [l.status, l.dueDate])).toEqual([["paid", "2027-01-10"], ["due", "2027-02-10"], ["due", "2027-03-10"]]);
+    expect(await myAutopays()).toMatchObject([{ status: "active", nextChargeOn: null }]);
+    expect(await checkDuePayments(db, FEB)).toEqual({ checked: 1, failed: 0 });
+    fake.setCharge(charge, "COMPLETE");
+    await check(FEB);
+    expect((await plan()).map((l) => [l.status, l.dueDate])).toEqual([["paid", "2027-01-10"], ["paid", "2027-02-10"], ["due", "2027-03-10"]]);
+    expect(await myAutopays()).toMatchObject([{ status: "active", nextChargeOn: "2027-03-10" }]);
+  });
+
   test("a charge that went through counts even while the approval still reads as unfinished", async () => {
     await enrolledWith();
     const sub = await approve();
@@ -172,6 +188,35 @@ describe("the first charge", () => {
     fake.setCharge(charge, "COMPLETE");
     expect(await check()).toMatchObject({ pending: false, declined: false, processing: false });
     expect((await enrollment()).state).toBe("enrolled");
+  });
+
+  test("still on its way although the approval already reads as running: the student waits, and isn't told there is nothing to pay", async () => {
+    await enrolledWith();
+    const sub = await approve("QUEUED");
+    fake.setSubscription(sub, { status: "ACTIVE", nextChargeAt: FEB });
+    expect(await check()).toMatchObject({ pending: true, declined: false, processing: true });
+    expect(await failure(press())).toBe("payment_processing");
+  });
+
+  test("still not settled after a day: it no longer holds anybody up", async () => {
+    await enrolledWith();
+    const sub = await approve("QUEUED");
+    expect(await failure(press(later(23 * HOUR)))).toBe("payment_processing");
+    expect(await failure(press(later(25 * HOUR)))).toBe("no error");
+    expect(fake.subscription(sub).status).toBe("CANCELED");
+  });
+
+  test("declined and left at that: two hours later it is closed, so the card isn't charged the next day", async () => {
+    await enrolledWith();
+    const declined = await approve("RETRY");
+    await checkDuePayments(db, later(HOUR));
+    expect(fake.subscription(declined).status).toBe("INCOMPLETE"); // their page may still be open, to try another card
+    await checkDuePayments(db, later(2.1 * HOUR));
+    expect(fake.subscription(declined).status).toBe("CANCELED");
+    expect(await check(later(3 * HOUR))).toMatchObject({ declined: true, processing: false });
+    const sub = fake.approve((await press(later(3 * HOUR))).searchParams.get("plan_id")!);
+    await check(later(3 * HOUR));
+    expect(await myAutopays()).toMatchObject([{ status: "active", subscriptionId: sub }]);
   });
 
   test("declined: trying again closes that approval and uses the same plan", async () => {

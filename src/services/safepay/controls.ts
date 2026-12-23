@@ -2,7 +2,7 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { autopays } from "@/db/schema";
 import type { Actor } from "@/domain/permissions";
-import { checkoutOpen, loadEnrollmentFor, recordInstalmentPayment, waiveInstalment } from "../payments";
+import { checkoutOpen, loadEnrollmentFor, lockEnrollment, recordInstalmentPayment, waiveInstalment } from "../payments";
 import { closeCheckout } from "./checkout";
 import { SafepayError } from "./client";
 import { loadPayments } from "./load";
@@ -17,8 +17,12 @@ import { checkPayments } from "./sync";
 export async function stopAutopay(db: Db, actor: Actor, enrollmentId: string, now: Date = new Date()): Promise<{ stopped: boolean }> {
   const { enrollment } = await loadEnrollmentFor(db, actor, enrollmentId, "payments.mark");
   const theirs = eq(autopays.enrollmentId, enrollment.id);
-  await db.update(autopays).set({ status: "stopping", endReason: "stopped", stopRequestedAt: now })
-    .where(and(theirs, inArray(autopays.status, ["active", "failing"])));
+  await db.transaction(async (tx) => {
+    // Without the lock, a check that is under way could write what it knew before over this.
+    await lockEnrollment(tx, enrollment.id);
+    await tx.update(autopays).set({ status: "stopping", endReason: "stopped", stopRequestedAt: now })
+      .where(and(theirs, inArray(autopays.status, ["active", "failing"])));
+  });
   await checkPayments(db, enrollment.id, now).catch((e: unknown) => {
     if (!(e instanceof SafepayError)) throw e;
   });

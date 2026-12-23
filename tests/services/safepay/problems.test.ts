@@ -254,11 +254,71 @@ describe("the owner stops automatic payments", () => {
     expect((await autopay()).status).toBe("stopping");
   });
 
+  test("paused in Safepay before that: what the pause holds back is voided, and the owner hears not to resume it", async () => {
+    await enrolledWith();
+    const sub = await running();
+    fake.setSubscription(sub, { status: "PAUSED" });
+    await check(after(NOW, 1));
+    expect(await stopAutopay(db, s.owner, enrollmentId, FEB)).toEqual({ stopped: true });
+    expect(fake.subscription(sub)).toEqual({ status: "PAUSED", voided: true });
+    expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "stopped" }]);
+    expect(await problems()).toMatchObject([{ problem: "only_paused", reference: sub, text: expect.stringContaining("Don't resume") }]);
+    expect(await byHand(2, FEB)).toEqual({ alreadyPaid: false, enrolledNow: false });
+  });
+
+  test("the same when Safepay won't change a pause it already has", async () => {
+    await enrolledWith();
+    const sub = await running();
+    fake.setSubscription(sub, { status: "PAUSED" });
+    fake.intercept = async (method) => (method === "PUT" ? new Response("{}", { status: 406 }) : undefined);
+    expect(await stopAutopay(db, s.owner, enrollmentId, FEB)).toEqual({ stopped: true });
+    expect(await problems()).toMatchObject([{ problem: "only_paused", reference: sub }]);
+  });
+
+  test("paused, but Safepay doesn't answer: not stopped until it does", async () => {
+    await enrolledWith();
+    const sub = await running();
+    fake.setSubscription(sub, { status: "PAUSED" });
+    fake.intercept = async (method) => (method === "GET" ? undefined : new Response("busy", { status: 503 }));
+    expect(await stopAutopay(db, s.owner, enrollmentId, FEB)).toEqual({ stopped: false });
+    fake.intercept = null;
+    await check(after(FEB, 1));
+    expect((await autopay()).status).toBe("ended");
+  });
+
+  test("resumed in Safepay after a stop: they are stopped again", async () => {
+    await enrolledWith();
+    const sub = await running();
+    fake.setSubscription(sub, { status: "PAUSED" });
+    await stopAutopay(db, s.owner, enrollmentId, after(NOW, 1));
+    fake.setSubscription(sub, { status: "ACTIVE" });
+    await check(after(NOW, 25));
+    expect(fake.subscription(sub).status).toBe("CANCELED");
+    expect((await autopay()).status).toBe("ended");
+  });
+
   test("pressing it twice at once is fine", async () => {
     await enrolledWith();
     await running();
     expect(await Promise.all([stopAutopay(db, s.owner, enrollmentId, FEB), stopAutopay(db, s.owner, enrollmentId, FEB)])).toContainEqual({ stopped: true });
     expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "stopped" }]);
+  });
+});
+
+describe("a refund the owner makes in Safepay's dashboard", () => {
+  test.each([
+    ["the charge itself reads as refunded", (ref: string) => fake.setCharge(ref, "REFUNDED")],
+    ["the refund is listed beside it", (ref: string) => fake.refund(ref, after(NOW, 24))],
+  ])("isn't a payment, and later charges stay where they belong: %s", async (_, refund) => {
+    await enrolledWith();
+    const sub = await running();
+    refund((await myPayments())[0].ref);
+    await check(after(NOW, 25));
+    expect(await statuses()).toEqual(["paid", "due", "due"]);
+    fake.charge(sub, "COMPLETE", FEB);
+    await check(FEB);
+    expect((await plan()).map((l) => [l.status, l.paidAt])).toEqual([["paid", NOW], ["paid", FEB], ["due", null]]);
+    expect(await problems()).toEqual([]);
   });
 });
 
@@ -318,6 +378,20 @@ describe("paid by hand while the student is on Safepay's page", () => {
     expect(await failure(byHand(1))).toBe("checkout_open");
     expect(await byHand(1)).toEqual({ alreadyPaid: true, enrolledNow: false });
     expect((await enrollment()).state).toBe("enrolled");
+  });
+
+  test("approved in that moment, with the bank still working on it: the owner waits", async () => {
+    await enrolledWith();
+    const planId = await openApproval();
+    let sub = "";
+    fake.intercept = async (method) => {
+      if (method !== "DELETE") return;
+      fake.intercept = null;
+      sub = fake.approve(planId, "QUEUED");
+    };
+    expect(await failure(byHand(1))).toBe("checkout_open");
+    expect(fake.subscription(sub).status).toBe("INCOMPLETE");
+    expect((await statuses())[0]).toBe("due");
   });
 
   describe("the owner marks it paid while Safepay is still opening the student's page: they aren't sent there", () => {

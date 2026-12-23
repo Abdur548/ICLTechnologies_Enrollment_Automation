@@ -34,7 +34,7 @@ export async function tellAutopayFailed(
   });
 }
 
-export type PaymentProblem = "paid_twice" | "duplicate_stopped" | "wrong_amount" | "stop_unconfirmed";
+export type PaymentProblem = "paid_twice" | "duplicate_stopped" | "wrong_amount" | "stop_unconfirmed" | "only_paused";
 
 /** Something only the owner can put right, in Safepay's dashboard. `reference` is what to look for there. */
 export async function tellOwnersOfProblem(
@@ -49,6 +49,7 @@ export async function tellOwnersOfProblem(
     duplicate_stopped: `${who} approved automatic payments for ${what} that weren't needed. We stopped them before anything was charged, so there is nothing to refund. In Safepay they are ${reference}.`,
     wrong_amount: `Safepay reports a payment of ${money} from ${who} for ${what} that doesn't match what we asked for, so it hasn't been counted. Look at payment ${reference} in your Safepay dashboard.`,
     stop_unconfirmed: `Safepay still hasn't stopped ${who}'s automatic payments for ${what}. Cancel subscription ${reference} in your Safepay dashboard, or their card may be charged ${money} again.`,
+    only_paused: `${who}'s automatic payments for ${what} are stopped. They had been paused in Safepay, which can't cancel paused ones, so there they stay paused. Don't resume subscription ${reference} in your Safepay dashboard, or their card will be charged ${money} again.`,
   }[problem];
   await send(tx, p.academy, "owner_payment_problem", `problem:${problem}:${reference}`, await ownerRecipients(tx, p.academy.id), now, {
     problem, studentName: who, courseName: what, amountMinor, currency, reference, text,

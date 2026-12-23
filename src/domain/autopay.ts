@@ -66,6 +66,16 @@ export function phaseOf(safepayStatus: string): Phase {
   return PHASES[safepayStatus] ?? "running";
 }
 
+/**
+ * Is Safepay taking this charge right now? One planned for later isn't on its way yet: after a
+ * failure Safepay may already list tomorrow's try. One that still hasn't settled after a day no
+ * longer counts, or it would hold the student up for good.
+ */
+export function onItsWay(charge: { status: string; at: Date }, now: Date): boolean {
+  const minutesAgo = (now.getTime() - charge.at.getTime()) / 60_000;
+  return (charge.status === "READY" || charge.status === "QUEUED") && minutesAgo >= -5 && minutesAgo < DAILY;
+}
+
 /** Safepay starts charging after a trial of whole days. */
 export function trialDaysUntil(firstDueDate: string, today: string): number {
   const days = DateTime.fromISO(firstDueDate, { zone: "UTC" }).diff(DateTime.fromISO(today, { zone: "UTC" }), "days").days;

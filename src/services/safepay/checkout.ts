@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { autopays, safepayPayments } from "@/db/schema";
-import { nextPaymentStep, phaseOf, trialDaysUntil, type PaymentStep } from "@/domain/autopay";
+import { nextPaymentStep, onItsWay, phaseOf, trialDaysUntil, type PaymentStep } from "@/domain/autopay";
 import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { todayIn } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
@@ -199,12 +199,21 @@ export async function closeCheckout(db: Db, enrollmentId: string, now: Date): Pr
  */
 async function dropApproval(db: Db, account: SafepayAccount | null, autopay: Autopay, now: Date): Promise<boolean> {
   if (account && openedWith(account, autopay)) {
-    await account.api.archivePlan(autopay.planId);
-    const approvals = await account.api.subscriptionsOf(autopay.planId);
+    const { api } = account;
+    await api.archivePlan(autopay.planId);
+    const approvals = await api.subscriptionsOf(autopay.planId);
     if (approvals.some((a) => !["starting", "over"].includes(phaseOf(a.status)))) return false;
-    for (const a of approvals) if (phaseOf(a.status) === "starting") await account.api.stopSubscription(a.id);
+    const starting = approvals.filter((a) => phaseOf(a.status) === "starting");
+    const charges = (await Promise.all(starting.map((a) => api.chargesOf(a.id)))).flat();
+    if (charges.some((c) => c.status === "COMPLETE" || onItsWay(c, now))) return false;
+    for (const a of starting) await api.stopSubscription(a.id);
   }
-  await db.update(autopays).set({ status: "ended", endReason: "abandoned", endedAt: now })
-    .where(and(eq(autopays.id, autopay.id), eq(autopays.status, "awaiting_approval")));
-  return true;
+  return db.transaction(async (tx) => {
+    await lockEnrollment(tx, autopay.enrollmentId);
+    const [row] = await tx.select({ status: autopays.status }).from(autopays).where(eq(autopays.id, autopay.id));
+    if (row.status === "awaiting_approval") {
+      await tx.update(autopays).set({ status: "ended", endReason: "abandoned", endedAt: now }).where(eq(autopays.id, autopay.id));
+    }
+    return row.status === "awaiting_approval" || row.status === "ended"; // else a check has just recorded it
+  });
 }

@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DateTime } from "luxon";
 
-export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED";
+export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED" | "REFUNDED";
 
 /** `owner` names the account; its keys may be replaced. */
 type Account = { owner: string; publicKey: string };
@@ -14,7 +14,7 @@ type Plan = {
 type Subscription = {
   owner: string; planId: string; status: string; createdAt: Date; trialEnd: Date | null; periodEnd: Date | null; paidCycles: number; voided: boolean;
 };
-type Charge = { sub: string; status: ChargeStatus; at: Date; failures: { message: string }[] };
+type Charge = { sub: string; status: ChargeStatus; at: Date; failures: { message: string }[]; type: "PAYMENT" | "REFUND" };
 
 const PLAN_FIELDS = [
   "name", "product", "amount", "currency", "type", "interval", "interval_count", "number_of_billing_cycles", "trial_period_days", "active", "description",
@@ -94,9 +94,14 @@ export class FakeSafepay {
   charge(sub: string, status: ChargeStatus = "COMPLETE", at: Date = this.now()): string {
     this.get(this.subscriptions, sub);
     const ref = `txn_${randomUUID()}`;
-    this.charges.set(ref, { sub, status: "READY", at, failures: [] });
+    this.charges.set(ref, { sub, status: "READY", at, failures: [], type: "PAYMENT" });
     this.setCharge(ref, status);
     return ref;
+  }
+
+  /** The owner refunds a charge in Safepay's dashboard. Safepay lists the refund beside the charges. */
+  refund(txn: string, at: Date = this.now()): void {
+    this.charges.set(`txn_${randomUUID()}`, { ...this.get(this.charges, txn), at, type: "REFUND" });
   }
 
   setCharge(txn: string, status: ChargeStatus): void {
@@ -195,7 +200,8 @@ export class FakeSafepay {
       const s = mine(this.subscriptions, found[1]);
       if (!s) return answer(404, { error: "subscription not found" });
       const behaviour = (body?.pause_collection as { payment_collection_behavior?: string } | undefined)?.payment_collection_behavior;
-      if (behaviour !== "MARK_VOID" || FINISHED.includes(s.status)) return answer(406, { error: "cannot update subscription" });
+      const over = s.status !== "PAUSED" && FINISHED.includes(s.status);
+      if (behaviour !== "MARK_VOID" || over) return answer(406, { error: "cannot update subscription" });
       s.status = "PAUSED";
       s.voided = true;
       return answer(200, { data: { request_id: "" } });
@@ -253,7 +259,7 @@ export class FakeSafepay {
     const plan = this.get(this.plans, s.planId);
     return {
       token: ref, charge_at: c.at.toISOString(), charged: c.status === "COMPLETE" ? c.at.toISOString() : null, status: c.status,
-      amount: plan.amount, currency: plan.currency, subscription_id: c.sub, failures: c.failures, merchant_api_key: s.owner, transaction_type: "PAYMENT",
+      amount: plan.amount, currency: plan.currency, subscription_id: c.sub, failures: c.failures, merchant_api_key: s.owner, transaction_type: c.type,
     };
   }
 
