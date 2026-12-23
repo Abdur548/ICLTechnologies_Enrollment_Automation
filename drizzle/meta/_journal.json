@@ -43,6 +43,13 @@
       "when": 1796679324033,
       "tag": "0005_drop_old_parent_leftovers",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798029928878,
+      "tag": "0006_safepay",
+      "breakpoints": true
     }
   ]
 }

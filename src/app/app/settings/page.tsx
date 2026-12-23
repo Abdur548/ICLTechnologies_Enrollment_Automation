@@ -1,12 +1,58 @@
 import { redirect } from "next/navigation";
 import { Notice, type SearchParams } from "@/components/Notice";
 import { requireStaff } from "@/lib/staff";
-import { saveSettingsAction } from "../actions";
+import { safepayConnection } from "@/services/safepay/accounts";
+import { connectSafepayAction, disconnectSafepayAction, saveSettingsAction } from "../actions";
+
+type Connection = Awaited<ReturnType<typeof safepayConnection>>;
+
+function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl } }: { connection: Connection }) {
+  if (state === "off") return <p className="muted">Card payments aren&apos;t switched on for this site yet. Contact ICL.</p>;
+  const live = env === "production";
+  const address = (
+    <>
+      <code className="link">{notificationUrl}</code>{" "}
+      (Developers &gt; Endpoints, version 2.0.0, every payment and subscription event)
+    </>
+  );
+  if (state === "connected") {
+    return (
+      <>
+        <p>
+          <span className={`badge ${live ? "ok" : "warn"}`}>{live ? "Connected (live)" : "Connected (test)"}</span>{" "}
+          Public key ending <strong>{publicKeyEnd}</strong>.
+        </p>
+        <p className="muted">
+          {live ? "Students pay by card, and the money goes straight to your Safepay account." : "Only Safepay's test cards work, and no real money moves."}
+        </p>
+        <p className="muted">Safepay tells us about payments at {address}.</p>
+        <form action={disconnectSafepayAction}><button className="secondary">Disconnect Safepay</button></form>
+      </>
+    );
+  }
+  return (
+    <form action={connectSafepayAction} className="stack">
+      <p>
+        Connect your academy&apos;s own Safepay account, and students pay by card when they enroll. The money goes straight to
+        you: ICL never holds it.
+      </p>
+      <label>Public key <input name="publicKey" required autoComplete="off" spellCheck={false} /></label>
+      <label>Secret key <input type="password" name="secretKey" required autoComplete="off" /></label>
+      <p className="muted">Both are under Developers in your Safepay dashboard. We check them with Safepay, then store them encrypted.</p>
+      <label>Shared secret{live ? "" : " (not needed while testing)"}
+        <input type="password" name="webhookSecret" required={live} autoComplete="off" />
+      </label>
+      <p className="muted">To get it, add this address in Safepay: {address}. Then open Details beside it.</p>
+      <button>Connect Safepay</button>
+    </form>
+  );
+}
 
 export default async function SettingsPage({ searchParams }: { searchParams: SearchParams }) {
-  const { actor, academy } = await requireStaff();
+  const { actor, academy, db } = await requireStaff();
   if (actor.role !== "owner") redirect("/app");
   const sp = await searchParams;
+  const connection = academy.country === "PK" && academy.currency === "PKR" ? await safepayConnection(db, actor) : null;
   return (
     <>
       <h1>Settings</h1>
@@ -22,6 +68,12 @@ export default async function SettingsPage({ searchParams }: { searchParams: Sea
         <p className="muted">Public sign-up link: <code>/join/{academy.slug}</code></p>
         <button>Save settings</button>
       </form>
+      {connection && (
+        <>
+          <h2>Card payments (Safepay)</h2>
+          <div className="card"><CardPayments connection={connection} /></div>
+        </>
+      )}
     </>
   );
 }

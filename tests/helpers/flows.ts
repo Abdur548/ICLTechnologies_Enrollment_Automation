@@ -17,7 +17,7 @@ export async function signedUpStudent(
 ): Promise<{ actor: Actor; userId: string; studentId: string }> {
   const name = opts.name ?? "Zara Ahmed";
   const { sessionToken } = await signUpStudent(
-    db, s.academy.slug, { name, email: opts.email ?? emailFor(name), phone: "07912 345678", password: "password123" }, now,
+    db, s.academy.slug, { name, email: opts.email ?? emailFor(name), phone: "+44 7912 345678", password: "password123" }, now,
   );
   const actor = (await getActor(db, sessionToken, now))!;
   if (opts.verified !== false) await db.update(users).set({ emailVerifiedAt: now }).where(eq(users.id, actor.userId));
@@ -31,7 +31,7 @@ export async function confirmedEnrollment(
   const name = opts.studentName ?? "Ali Khan";
   const { actor } = await signedUpStudent(db, s, now, { name, email: opts.studentEmail });
   const { enrollmentId } = await enrollStudent(
-    db, actor, opts.courseId ?? s.course.id, { name, dateOfBirth: "2000-04-01", phone: "07912 345678" },
+    db, actor, opts.courseId ?? s.course.id, { name, dateOfBirth: "2000-04-01", phone: "+44 7912 345678" },
     { ip: "127.0.0.1", paymentMode: "manual" }, now,
   );
   return { enrollmentId, actor };

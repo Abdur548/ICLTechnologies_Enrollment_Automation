@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { sql } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy } from "../helpers/fixtures";
-import { enrollments, instalments, outbox } from "@/db/schema";
+import { autopays, enrollments, instalments, outbox, safepayPayments } from "@/db/schema";
 
 describe("schema", () => {
   test("migrations apply and seedAcademy creates two separate academies", async () => {
@@ -35,6 +35,26 @@ describe("schema", () => {
       select column_name from information_schema.columns
       where table_schema = 'public' and table_name = 'academies' and column_name = 'class_reminders_to'`);
     expect((found as unknown as { rows: unknown[] }).rows).toEqual([]);
+  });
+
+  test("an enrollment has at most one live approval of automatic payments, and one open payment per instalment", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const [e] = await db.insert(enrollments).values({ academyId: s.academy.id, courseId: s.course.id, state: "confirmed" }).returning();
+    const at = new Date("2027-01-10T10:00:00Z");
+    const mine = { academyId: s.academy.id, enrollmentId: e.id };
+    const autopay = (planId: string, status: "awaiting_approval" | "active" | "ended") =>
+      db.insert(autopays).values({ ...mine, planId, firstNumber: 1, count: 3, amountMinor: 10000, trialDays: 0, status, openedAt: at });
+    await autopay("plan_1", "ended");
+    await autopay("plan_2", "ended");
+    await autopay("plan_3", "awaiting_approval");
+    await expect(autopay("plan_4", "active")).rejects.toThrow();
+
+    const payment = (ref: string, status: "open" | "abandoned") =>
+      db.insert(safepayPayments).values({ ...mine, ref, number: 1, amountMinor: 10000, status, openedAt: at });
+    await payment("track_1", "abandoned");
+    await payment("track_2", "open");
+    await expect(payment("track_3", "open")).rejects.toThrow();
   });
 
   test("outbox key is unique", async () => {

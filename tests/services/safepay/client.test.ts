@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { messageFor } from "@/lib/actions";
 import { safepayApi, SafepayError, type SafepayApi } from "@/services/safepay/client";
 import { safepayEnv, safepayHosts, testIntervalMinutes } from "@/services/safepay/config";
@@ -15,7 +15,6 @@ beforeEach(() => {
   api = safepayApi(keys, "sandbox");
   vi.stubGlobal("fetch", fake.fetch);
 });
-afterEach(() => vi.unstubAllEnvs());
 
 const plan = (over: Partial<Parameters<SafepayApi["createPlan"]>[0]> = {}) =>
   api.createPlan({ name: "O Level Chemistry, 3 payments", product: "icl-1", amountMinor: 10000, cycles: 3, trialDays: 0, ...over });

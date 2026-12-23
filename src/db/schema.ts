@@ -6,6 +6,8 @@ import type { PaymentPlan } from "@/domain/instalments";
 import type { ReminderSettings } from "@/domain/settings";
 import type { MessageJob } from "@/domain/messages";
 import type { EnrollmentState } from "@/domain/lifecycle";
+import type { AutopayEnd, AutopayStatus } from "@/domain/autopay";
+import type { SafepayEnv } from "@/services/safepay/config";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow();
@@ -113,6 +115,8 @@ export const enrollments = pgTable(
     paused: boolean("paused").notNull().default(false),
     confirmedAt: ts("confirmed_at"),
     enrolledAt: ts("enrolled_at"),
+    /** When we last asked Safepay about this enrollment's payments. */
+    safepayCheckedAt: ts("safepay_checked_at"),
     createdAt: createdAt(),
   },
   // A student holds at most one live (confirmed, paid or enrolled) enrollment per course.
@@ -150,7 +154,79 @@ export const consents = pgTable("consents", {
   termsUrl: text("terms_url"),
   agreedAt: ts("agreed_at").notNull(),
   ip: text("ip").notNull(),
+  /** The student's agreement to automatic charges, and the exact words they agreed to. */
+  autopayAgreedAt: ts("autopay_agreed_at"),
+  autopayText: text("autopay_text"),
 });
+
+/** The Safepay account an academy's payments go to. Both secrets are encrypted (src/services/secrets.ts). */
+export const safepayAccounts = pgTable(
+  "safepay_accounts",
+  {
+    academyId: uuid("academy_id").primaryKey().references(() => academies.id),
+    environment: text("environment").$type<SafepayEnv>().notNull(),
+    publicKey: text("public_key").notNull(),
+    secretKey: text("secret_key").notNull(),
+    webhookSecret: text("webhook_secret"),
+    connectedAt: ts("connected_at").notNull(),
+  },
+  // A notification is matched to its academy by this key.
+  (t) => [unique("safepay_accounts_public_key").on(t.publicKey)],
+);
+
+/** Automatic payments: one row for each approval a student was asked for. Its id is the reference Safepay keeps. */
+export const autopays = pgTable(
+  "autopays",
+  {
+    id: id(),
+    academyId: uuid("academy_id").notNull().references(() => academies.id),
+    enrollmentId: uuid("enrollment_id").notNull().references(() => enrollments.id),
+    planId: text("plan_id").notNull(),
+    /** Null until the student has approved. */
+    subscriptionId: text("subscription_id"),
+    firstNumber: integer("first_number").notNull(),
+    count: integer("count").notNull(),
+    amountMinor: integer("amount_minor").notNull(),
+    trialDays: integer("trial_days").notNull(),
+    status: text("status").$type<AutopayStatus>().notNull(),
+    endReason: text("end_reason").$type<AutopayEnd>(),
+    /** The subscription's status in Safepay's own words. */
+    safepayStatus: text("safepay_status"),
+    lastFailure: text("last_failure"),
+    nextChargeOn: day("next_charge_on"),
+    /** When the student was last sent to Safepay's page. */
+    openedAt: ts("opened_at").notNull(),
+    stopRequestedAt: ts("stop_requested_at"),
+    endedAt: ts("ended_at"),
+    createdAt: createdAt(),
+  },
+  // Never two live approvals for one enrollment: that would charge the student twice.
+  (t) => [
+    unique("autopays_plan").on(t.planId),
+    unique("autopays_subscription").on(t.subscriptionId),
+    uniqueIndex("autopays_enrollment_live").on(t.enrollmentId).where(sql`"status" <> 'ended'`),
+  ],
+);
+
+/** Every Safepay payment, once: one-off payments (track_…) and automatic charges (txn_…). */
+export const safepayPayments = pgTable(
+  "safepay_payments",
+  {
+    ref: text("ref").primaryKey(),
+    academyId: uuid("academy_id").notNull().references(() => academies.id),
+    enrollmentId: uuid("enrollment_id").notNull().references(() => enrollments.id),
+    /** Null for a one-off payment. */
+    autopayId: uuid("autopay_id").references(() => autopays.id),
+    /** The instalment it is for. Null when it settled none. */
+    number: integer("number"),
+    amountMinor: integer("amount_minor").notNull(),
+    status: text("status").$type<"open" | "applied" | "extra" | "mismatch" | "abandoned">().notNull(),
+    openedAt: ts("opened_at").notNull(),
+    paidAt: ts("paid_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("safepay_payments_open").on(t.enrollmentId, t.number).where(sql`"status" = 'open'`)],
+);
 
 export const outbox = pgTable("outbox", {
   id: bigserial("id", { mode: "number" }).primaryKey(),

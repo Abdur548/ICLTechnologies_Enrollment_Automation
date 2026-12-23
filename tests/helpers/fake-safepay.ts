@@ -37,7 +37,8 @@ export class FakeSafepay {
   private subscriptions = new Map<string, Subscription>();
   private charges = new Map<string, Charge>();
 
-  constructor(private now: () => Date = () => new Date()) {}
+  /** Set `now` to move the stand-in's clock. */
+  constructor(public now: () => Date = () => new Date()) {}
 
   /** Adds an academy's Safepay account. */
   account(): { publicKey: string; secretKey: string } {

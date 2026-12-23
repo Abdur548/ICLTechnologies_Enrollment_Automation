@@ -9,6 +9,7 @@ import { createCourse, inviteTeacher, updateCourse } from "@/services/courses";
 import { addAssignment, addSession, addSessionSeries, cancelSession, moveSession } from "@/services/schedule";
 import { updateAcademySettings } from "@/services/academies";
 import { recordInstalmentPayment, setPaused, waiveInstalment } from "@/services/payments";
+import { connectSafepay, disconnectSafepay } from "@/services/safepay/accounts";
 
 
 function money(fd: FormData, name: string): number {
@@ -127,6 +128,19 @@ export async function saveSettingsAction(fd: FormData) {
     updateAcademySettings(db, actor, academy.id, {
       termsUrl: optStr(fd, "termsUrl"),
     }), "/app/settings?ok=Saved");
+}
+
+export async function connectSafepayAction(fd: FormData) {
+  const { actor, db } = await requireStaff();
+  await act("/app/settings", () =>
+    connectSafepay(db, actor, {
+      publicKey: str(fd, "publicKey"), secretKey: str(fd, "secretKey"), webhookSecret: optStr(fd, "webhookSecret"),
+    }), "/app/settings?ok=Safepay connected. Students can now pay by card.");
+}
+
+export async function disconnectSafepayAction() {
+  const { actor, db } = await requireStaff();
+  await act("/app/settings", () => disconnectSafepay(db, actor), "/app/settings?ok=Safepay disconnected");
 }
 
 export async function inviteTeacherAction(fd: FormData) {
