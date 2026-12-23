@@ -1,13 +1,23 @@
-import { describe, expect, test } from "vitest";
+import { and, eq } from "drizzle-orm";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy, type Seed } from "../helpers/fixtures";
 import { confirmedEnrollment, signedUpStudent } from "../helpers/flows";
+import { safepayEnrollment } from "../helpers/safepay";
+import { consents, instalments } from "@/db/schema";
+import type { PaymentPlan } from "@/domain/instalments";
+import type { MessageKind } from "@/domain/messages";
+import type { Actor } from "@/domain/permissions";
 import { dueReminderJobs, recordSent } from "@/services/reminders";
 import { recordInstalmentPayment, setPaused } from "@/services/payments";
 import { addAssignment, addSession, cancelSession, moveSession } from "@/services/schedule";
 import { setAcademyActive } from "@/services/academies";
 import { enrollStudent } from "@/services/enrollment";
+import { startCheckout } from "@/services/safepay/checkout";
+import { stopAutopay } from "@/services/safepay/controls";
+import { checkPayments } from "@/services/safepay/sync";
 import type { Db } from "@/db/client";
+import type { FakeSafepay } from "../helpers/fake-safepay";
 
 const NOW = new Date("2027-01-10T10:00:00Z");
 const at = (s: string) => new Date(s);
@@ -127,5 +137,133 @@ describe("dueReminderJobs", () => {
     expect(await keys(db, at("2027-02-17T09:05:00Z"), s.academy.id)).toEqual([]);
     const weekly = (await dueReminderJobs(db, at("2027-02-15T09:05:00Z"))).filter((j) => j.academyId === s.academy.id && j.kind === "owner_weekly");
     expect(weekly.map((j) => j.data.overdueInstalments)).toEqual([1]);
+  });
+});
+
+describe("paying by card", () => {
+  const DEPOSIT: PaymentPlan = { kind: "deposit_monthly", depositMinor: 5000, monthlyCount: 3 };
+  let db: Db;
+  let s: Seed;
+  let fake: FakeSafepay;
+  let actor: Actor;
+  let enrollmentId: string;
+  let payPage: string;
+
+  async function enrolledWith(paymentPlan?: PaymentPlan) {
+    ({ s, fake, actor, enrollmentId } = await safepayEnrollment(db, NOW, { paymentPlan }));
+    payPage = `https://app.test/me/pay/${enrollmentId}`;
+  }
+  beforeEach(async () => {
+    vi.stubEnv("APP_URL", "https://app.test");
+    db = await createTestDb();
+  });
+
+  const atSafepay = async (now = NOW) => new URL((await startCheckout(db, actor, enrollmentId, now)).url).searchParams;
+  async function approve(now = NOW) {
+    fake.approve((await atSafepay(now)).get("plan_id")!);
+    await checkPayments(db, enrollmentId, now);
+  }
+  const instalment = async (number: number) =>
+    (await db.select().from(instalments).where(and(eq(instalments.enrollmentId, enrollmentId), eq(instalments.number, number))))[0].id;
+  /** What a reminder run at this moment sends about payments. */
+  const sent = async (now: string) => {
+    const other: MessageKind[] = ["owner_weekly", "enroll_nudge"];
+    return (await dueReminderJobs(db, at(now))).filter((j) => j.academyId === s.academy.id && !other.includes(j.kind));
+  };
+  const keysAt = async (now: string) => (await sent(now)).map((j) => j.key);
+
+  test("an hour after enrolling, a student who hasn't paid gets the payment request, with the link", async () => {
+    await enrolledWith();
+    expect(await keysAt("2027-01-10T10:59:00Z")).toEqual([]);
+    expect(await sent("2027-01-10T11:00:00Z")).toMatchObject([{
+      key: `enr:${enrollmentId}:payment_request`, kind: "payment_request", sendAt: "2027-01-10T11:00:00.000Z",
+      to: [{ role: "student", email: "ali.khan@example.com" }],
+      data: { studentName: "Ali Khan", courseName: "GCSE Maths", amountMinor: 10000, currency: "PKR", dueDate: "2027-01-10", instalmentCount: 3, paymentUrl: payPage },
+    }]);
+  });
+
+  test("then a nudge after 1 and 3 days instead of 'overdue', and the owner hears after 7 days as always", async () => {
+    await enrolledWith();
+    expect(await sent("2027-01-11T04:05:00Z")).toMatchObject([{
+      key: `finish:${enrollmentId}:confirmed:nudge1d`, kind: "finish_payment", sendAt: "2027-01-11T04:00:00.000Z",
+      data: { studentName: "Ali Khan", courseName: "GCSE Maths", step: "approve", amountMinor: 10000, currency: "PKR", paymentUrl: payPage },
+    }]);
+    expect(await keysAt("2027-01-13T04:05:00Z")).toEqual([`finish:${enrollmentId}:confirmed:nudge3d`]);
+    expect(await keysAt("2027-01-17T04:05:00Z")).toEqual([`owner_overdue:${await instalment(1)}`]);
+  });
+
+  test("nobody who has paid is asked again", async () => {
+    await enrolledWith();
+    await approve();
+    for (const now of ["2027-01-10T11:05:00Z", "2027-01-11T04:05:00Z", "2027-01-13T04:05:00Z"]) expect(await keysAt(now)).toEqual([]);
+  });
+
+  test("3 days before an automatic charge the student hears its amount and date, and isn't chased while Safepay is trying", async () => {
+    await enrolledWith();
+    await approve();
+    const second = await instalment(2);
+    expect(await keysAt("2027-02-07T03:55:00Z")).toEqual([]);
+    expect(await sent("2027-02-07T04:00:00Z")).toMatchObject([{
+      key: `inst:${second}:charge:2027-02-10`, kind: "autopay_notice", sendAt: "2027-02-07T04:00:00.000Z", to: [{ role: "student" }],
+      data: { studentName: "Ali Khan", courseName: "GCSE Maths", number: 2, amountMinor: 10000, currency: "PKR", chargeDate: "2027-02-10" },
+    }]);
+    expect(await keysAt("2027-02-11T04:05:00Z")).toEqual([]);
+    expect(await keysAt("2027-02-13T04:05:00Z")).toEqual([]);
+    expect(await keysAt("2027-02-17T04:05:00Z")).toEqual([`owner_overdue:${second}`]);
+  });
+
+  test("when Safepay moves the date, the student hears the new one too", async () => {
+    await enrolledWith();
+    await approve();
+    const second = await instalment(2);
+    await recordSent(db, { key: `inst:${second}:charge:2027-02-10`, channel: "email", status: "sent" }, at("2027-02-07T04:05:00Z"));
+    expect(await keysAt("2027-02-07T04:10:00Z")).toEqual([]);
+    await db.update(instalments).set({ dueDate: "2027-02-11" }).where(eq(instalments.id, second));
+    expect(await keysAt("2027-02-08T04:05:00Z")).toEqual([`inst:${second}:charge:2027-02-11`]);
+  });
+
+  test("once automatic payments are stopped, the ordinary reminders come back, with the link", async () => {
+    await enrolledWith();
+    await approve();
+    await stopAutopay(db, s.owner, enrollmentId, NOW);
+    const second = await instalment(2);
+    const line = { number: 2, amountMinor: 10000, currency: "PKR", dueDate: "2027-02-10", paymentUrl: payPage };
+    expect(await sent("2027-02-07T04:05:00Z")).toMatchObject([{ key: `inst:${second}:pre3d`, kind: "instalment_reminder", data: line }]);
+    expect(await sent("2027-02-11T04:05:00Z")).toMatchObject([{ key: `inst:${second}:post1d`, kind: "instalment_overdue", data: line }]);
+    expect(await sent("2027-02-13T04:05:00Z")).toMatchObject([{ key: `inst:${second}:post3d`, kind: "instalment_overdue", data: line }]);
+  });
+
+  test("a student who paid the deposit is nudged to approve the rest, counting from that payment", async () => {
+    await enrolledWith(DEPOSIT);
+    expect((await sent("2027-01-11T04:05:00Z")).map((j) => j.data)).toMatchObject([{ step: "pay", amountMinor: 5001, paymentUrl: payPage }]);
+    const paidAt = at("2027-01-12T10:00:00Z");
+    fake.pay((await atSafepay(paidAt)).get("tracker")!);
+    await checkPayments(db, enrollmentId, paidAt);
+    expect(await sent("2027-01-13T04:05:00Z")).toMatchObject([{
+      key: `finish:${enrollmentId}:enrolled:nudge1d`, kind: "finish_payment", data: { step: "approve", amountMinor: 8333, paymentUrl: payPage },
+    }]);
+    expect(await keysAt("2027-01-15T04:05:00Z")).toEqual([`finish:${enrollmentId}:enrolled:nudge3d`]);
+    await approve(at("2027-01-14T10:00:00Z"));
+    expect(await keysAt("2027-01-15T04:05:00Z")).toEqual([]);
+  });
+
+  test("a student who never agreed to automatic payments pays one at a time: nothing to finish after the first", async () => {
+    await enrolledWith();
+    await db.update(consents).set({ autopayAgreedAt: null });
+    await recordInstalmentPayment(db, "safepay", { enrollmentId, number: 1 }, NOW);
+    expect(await keysAt("2027-01-11T04:05:00Z")).toEqual([]);
+    expect(await keysAt("2027-02-07T04:05:00Z")).toEqual([`inst:${await instalment(2)}:pre3d`]);
+  });
+
+  test("an academy without card payments keeps the reminders it has, without a link", async () => {
+    s = await seedAcademy(db);
+    ({ enrollmentId } = await confirmedEnrollment(db, s, NOW));
+    expect(await keysAt("2027-01-10T11:05:00Z")).toEqual([]);
+    const first = await instalment(1);
+    expect(await sent("2027-01-11T09:05:00Z")).toMatchObject([{ key: `inst:${first}:post1d`, kind: "instalment_overdue", data: { number: 1, paymentUrl: null } }]);
+    expect(await keysAt("2027-01-13T09:05:00Z")).toEqual([`inst:${first}:post3d`]);
+    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
+    expect(await keysAt("2027-01-11T09:05:00Z")).toEqual([]);
+    expect(await sent("2027-02-07T09:05:00Z")).toMatchObject([{ key: `inst:${await instalment(2)}:pre3d`, kind: "instalment_reminder", data: { paymentUrl: null } }]);
   });
 });

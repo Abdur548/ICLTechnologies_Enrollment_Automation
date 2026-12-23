@@ -37,8 +37,18 @@ export function weeklySummaryAt(weekOf: Date, timeZone: string): { isoWeek: stri
   return { isoWeek: monday.toFormat("kkkk-'W'WW"), sendAt: monday.set(NINE).toJSDate() };
 }
 
-/** "Finish enrolling" nudges for a student who signed up but has not enrolled: 09:00 local, 2 and 5 days later. */
+/** 09:00 local, this many days after `from`. */
+function morningsAfter<C extends string>(from: Date, timeZone: string, codes: (readonly [C, number])[]): Timed<C>[] {
+  const day = DateTime.fromJSDate(from, { zone: timeZone }).toISODate()!;
+  return codes.map(([code, days]) => ({ code, sendAt: localDayAt(day, timeZone, NINE, days) }));
+}
+
+/** "Finish enrolling" nudges for a student who signed up but has not enrolled. */
 export function signupNudgeTimes(createdAt: Date, timeZone: string): Timed<"nudge2d" | "nudge5d">[] {
-  const day = DateTime.fromJSDate(createdAt, { zone: timeZone }).toISODate()!;
-  return ([["nudge2d", 2], ["nudge5d", 5]] as const).map(([code, days]) => ({ code, sendAt: localDayAt(day, timeZone, NINE, days) }));
+  return morningsAfter(createdAt, timeZone, [["nudge2d", 2], ["nudge5d", 5]]);
+}
+
+/** "Finish paying" nudges for a student who enrolled, or made the first payment, but has not set up the rest. */
+export function finishPaymentTimes(from: Date, timeZone: string): Timed<"nudge1d" | "nudge3d">[] {
+  return morningsAfter(from, timeZone, [["nudge1d", 1], ["nudge3d", 3]]);
 }

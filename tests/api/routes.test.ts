@@ -104,16 +104,16 @@ describe("with a student on Safepay's page", () => {
 
   test("whoever has just paid isn't chased", async () => {
     const { fake, planId } = await paying();
-    expect(await reminders()).toContain("instalment_overdue");
+    expect(await reminders()).toContain("finish_payment");
     fake.approve(planId);
-    expect(await reminders()).not.toContain("instalment_overdue");
+    expect(await reminders()).not.toContain("finish_payment");
   });
 
   test("reminders go out even when Safepay can't be reached", async () => {
     const { fake } = await paying();
     fake.fault = "unreachable";
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(await reminders()).toContain("instalment_overdue");
+    expect(await reminders()).toContain("finish_payment");
     expect(log).toHaveBeenCalled();
   });
 

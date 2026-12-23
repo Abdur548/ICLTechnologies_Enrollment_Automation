@@ -4,18 +4,22 @@ import type { Db } from "@/db/client";
 import {
   academies, assignments, classSessions, courses, enrollments, instalments, messageLog, students, users,
 } from "@/db/schema";
+import { coveredNumbers, nextPaymentStep } from "@/domain/autopay";
 import { firstPaymentMade } from "@/domain/lifecycle";
 import { channelsFor, recipientsFor, type MessageJob, type MessageKind, type Recipient } from "@/domain/messages";
 import { todayIn } from "@/domain/people";
 import {
-  assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt,
+  assignmentReminderTimes, classReminderTimes, finishPaymentTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt,
 } from "@/domain/reminders";
 import { DEFAULT_REMINDERS } from "@/domain/settings";
 import { ownerRecipients } from "./recipients";
+import { isSafepayConnected } from "./safepay/accounts";
+import { loadPayments } from "./safepay/load";
 import { appUrl } from "./tokens";
 
 /** How far ahead to look for classes and deadlines; reminder offsets longer than this are not sent. */
 const HORIZON_MS = 31 * 86_400_000;
+const HOUR_MS = 3_600_000;
 
 type Academy = typeof academies.$inferSelect;
 type Student = typeof students.$inferSelect;
@@ -101,6 +105,9 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     }
   }
 
+  const byCard = await isSafepayConnected(db, academy.id);
+  const payPage = (enrollmentId: string) => (byCard ? appUrl(`/me/pay/${enrollmentId}`) : null);
+
   // Instalments still due, paused or not. Until the first payment, only instalment 1 is chased:
   // the later ones have no real date until it is paid.
   const dueSoon = await db
@@ -117,18 +124,52 @@ async function academyJobs(db: Db, academy: Academy, now: Date, from: Date, inWi
     if (!row) continue;
     const { student, enrollment } = row;
     if (inst.number > 1 && !firstPaymentMade(enrollment.state)) continue;
+    const times = instalmentReminderTimes(inst.dueDate, student.timeZone ?? academy.timeZone).filter((t) => inWindow(t.sendAt));
+    if (times.length === 0) continue;
     const course = courseById.get(enrollment.courseId!)!;
-    const data = {
-      studentName: student.name, courseName: course.name, number: inst.number, amountMinor: inst.amountMinor,
-      currency: academy.currency, dueDate: inst.dueDate, paymentUrl: null,
-    };
-    for (const t of instalmentReminderTimes(inst.dueDate, student.timeZone ?? academy.timeZone)) {
-      if (!inWindow(t.sendAt)) continue;
-      if (t.code === "owner7d") jobs.push(job(`owner_overdue:${inst.id}`, "owner_overdue", t.sendAt, owners, data));
-      else {
+    const line = { studentName: student.name, courseName: course.name, number: inst.number, amountMinor: inst.amountMinor, currency: academy.currency };
+    const payments = byCard ? await loadPayments(db, enrollment.id) : null;
+    const automatic = payments !== null && coveredNumbers(payments.plan, payments.autopays).includes(inst.number);
+    for (const t of times) {
+      if (t.code === "owner7d") {
+        jobs.push(job(`owner_overdue:${inst.id}`, "owner_overdue", t.sendAt, owners, { ...line, dueDate: inst.dueDate, paymentUrl: null }));
+      } else if (automatic) {
+        // Nobody is charged without having heard the amount and the date. If the charge fails, they hear that when it happens.
+        if (t.code !== "pre3d") continue;
+        jobs.push(job(`inst:${inst.id}:charge:${inst.dueDate}`, "autopay_notice", t.sendAt, recipients("autopay_notice", student),
+          { ...line, chargeDate: inst.dueDate }));
+      } else if (!byCard || inst.number > 1) { // paying the first by card has its own messages, below
         const kind = t.code === "pre3d" ? "instalment_reminder" : "instalment_overdue";
-        jobs.push(job(`inst:${inst.id}:${t.code}`, kind, t.sendAt, recipients(kind, student), data));
+        jobs.push(job(`inst:${inst.id}:${t.code}`, kind, t.sendAt, recipients(kind, student),
+          { ...line, dueDate: inst.dueDate, paymentUrl: payPage(enrollment.id) }));
       }
+    }
+  }
+
+  // Where students pay by card, most do it while they enroll. The rest are asked an hour later, and
+  // nudged on the next morning and the third: to make the first payment, or, once that is in, to
+  // approve automatic payments.
+  for (const { enrollment, student } of byCard ? active : []) {
+    const paid = firstPaymentMade(enrollment.state);
+    const since = paid ? enrollment.enrolledAt : enrollment.confirmedAt;
+    if (!since) continue;
+    const request = !paid && inWindow(new Date(since.getTime() + HOUR_MS));
+    const nudges = finishPaymentTimes(since, student.timeZone ?? academy.timeZone).filter((t) => inWindow(t.sendAt));
+    if (!request && nudges.length === 0) continue;
+    const { plan, agreed, autopays } = await loadPayments(db, enrollment.id);
+    const step = nextPaymentStep(plan, agreed, autopays);
+    if (!step || (paid && step.kind === "pay")) continue; // paying a later instalment has the reminders above
+    const data = {
+      studentName: student.name, courseName: courseById.get(enrollment.courseId!)!.name, amountMinor: step.amountMinor, currency: academy.currency,
+      paymentUrl: payPage(enrollment.id),
+    };
+    if (request) {
+      jobs.push(job(`enr:${enrollment.id}:payment_request`, "payment_request", new Date(since.getTime() + HOUR_MS), recipients("payment_request", student),
+        { ...data, dueDate: plan[0].dueDate, instalmentCount: plan.length }));
+    }
+    for (const t of nudges) {
+      jobs.push(job(`finish:${enrollment.id}:${enrollment.state}:${t.code}`, "finish_payment", t.sendAt, recipients("finish_payment", student),
+        { ...data, step: step.kind }));
     }
   }
 

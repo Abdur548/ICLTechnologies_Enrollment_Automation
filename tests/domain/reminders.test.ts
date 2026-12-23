@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { assignmentReminderTimes, classReminderTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt } from "@/domain/reminders";
+import {
+  assignmentReminderTimes, classReminderTimes, finishPaymentTimes, instalmentReminderTimes, signupNudgeTimes, weeklySummaryAt,
+} from "@/domain/reminders";
 
 const iso = (xs: { code: string; sendAt: Date }[]) => xs.map((x) => [x.code, x.sendAt.toISOString()]);
 
@@ -27,6 +29,14 @@ describe("reminder times", () => {
   test("sign-up nudges 2 and 5 days after signing up, at 9am local", () => {
     expect(iso(signupNudgeTimes(new Date("2027-01-10T10:00:00Z"), "Europe/London"))).toEqual([
       ["nudge2d", "2027-01-12T09:00:00.000Z"], ["nudge5d", "2027-01-15T09:00:00.000Z"],
+    ]);
+  });
+  test("nudges to finish paying 1 and 3 days later, at 9am local, counting local days", () => {
+    expect(iso(finishPaymentTimes(new Date("2027-01-10T18:59:00Z"), "Asia/Karachi"))).toEqual([ // 23:59 on the 10th there
+      ["nudge1d", "2027-01-11T04:00:00.000Z"], ["nudge3d", "2027-01-13T04:00:00.000Z"],
+    ]);
+    expect(iso(finishPaymentTimes(new Date("2027-01-10T19:01:00Z"), "Asia/Karachi"))).toEqual([ // 00:01 on the 11th
+      ["nudge1d", "2027-01-12T04:00:00.000Z"], ["nudge3d", "2027-01-14T04:00:00.000Z"],
     ]);
   });
 });
