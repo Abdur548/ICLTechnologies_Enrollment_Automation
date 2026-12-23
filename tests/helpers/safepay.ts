@@ -4,7 +4,7 @@ import type { Db } from "@/db/client";
 import { courses } from "@/db/schema";
 import type { PaymentPlan } from "@/domain/instalments";
 import type { Actor } from "@/domain/permissions";
-import { connectSafepay } from "@/services/safepay/accounts";
+import { connectSafepay } from "@/services/safepay/connection";
 import { FakeSafepay } from "./fake-safepay";
 import { seedAcademy, type Seed } from "./fixtures";
 import { confirmedEnrollment } from "./flows";

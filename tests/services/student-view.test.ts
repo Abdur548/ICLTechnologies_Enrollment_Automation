@@ -3,10 +3,13 @@ import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy, type Seed } from "../helpers/fixtures";
 import { signedUpStudent } from "../helpers/flows";
-import { safepayAcademy } from "../helpers/safepay";
+import { safepayAcademy, safepayEnrollment } from "../helpers/safepay";
 import { getCourseForEnrollment, getStudentDashboard, updateMyDetails } from "@/services/student-view";
 import { enrollStudent } from "@/services/enrollment";
 import { recordInstalmentPayment, setPaused } from "@/services/payments";
+import { startCheckout } from "@/services/safepay/checkout";
+import { stopAutopay } from "@/services/safepay/controls";
+import { checkPayments } from "@/services/safepay/sync";
 import { addAssignment, addSession } from "@/services/schedule";
 import { ForbiddenError, NotFoundError } from "@/services/errors";
 import { courses, students, users } from "@/db/schema";
@@ -85,6 +88,36 @@ describe("getStudentDashboard", () => {
     ]);
     const midClass = await getStudentDashboard(db, actor, new Date("2027-01-12T19:30:00Z"));
     expect(midClass.nextClass).toMatchObject({ startsAt: new Date("2027-01-12T19:00:00Z"), joinUrl: "https://meet/x" });
+  });
+
+  test("paying by card: a deposit, then automatic payments, then stopping them", async () => {
+    const db = await createTestDb();
+    const { s, fake, actor, enrollmentId } = await safepayEnrollment(db, NOW, { paymentPlan: { kind: "deposit_monthly", depositMinor: 5000, monthlyCount: 3 } });
+    const payment = async () => (await getStudentDashboard(db, actor, NOW)).enrollments[0].payment;
+    const atSafepay = async () => new URL((await startCheckout(db, actor, enrollmentId, NOW)).url).searchParams;
+
+    expect(await payment()).toEqual({ step: { kind: "pay", number: 1, amountMinor: 5001 }, autopay: null });
+    fake.pay((await atSafepay()).get("tracker")!);
+    await checkPayments(db, enrollmentId, NOW);
+    expect(await payment()).toEqual({
+      step: { kind: "approve", firstNumber: 2, count: 3, amountMinor: 8333, firstDueDate: "2027-02-10" }, autopay: null,
+    });
+    fake.approve((await atSafepay()).get("plan_id")!);
+    await checkPayments(db, enrollmentId, NOW);
+    expect(await payment()).toEqual({
+      step: null, autopay: { text: "Automatic payments on", tone: "ok", next: { amountMinor: 8333, on: "2027-02-10" } },
+    });
+    await stopAutopay(db, s.owner, enrollmentId, NOW);
+    expect(await payment()).toEqual({
+      step: { kind: "pay", number: 2, amountMinor: 8333 }, autopay: { text: "Automatic payments stopped", tone: "warn", next: null },
+    });
+  });
+
+  test("without card payments there is nothing to press: the academy confirms each payment", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { actor } = await enrolledStudent(db, s);
+    expect((await getStudentDashboard(db, actor, NOW)).enrollments[0].payment).toBeNull();
   });
 
   test("a paused student sees their classes without join links", async () => {

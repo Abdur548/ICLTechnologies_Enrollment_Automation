@@ -2,6 +2,7 @@ import { and, asc, count, eq, gte, inArray, lte } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, assignments, classSessions, courses, enrollments, instalments, students, users } from "@/db/schema";
 import { describeAutopay, summariseSchedule } from "@/domain/format";
+import { autopayLine, nextPaymentStep, type PaymentStep } from "@/domain/autopay";
 import { generateInstalments, instalmentView, type InstalmentState, type PlannedInstalment } from "@/domain/instalments";
 import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { todayIn } from "@/domain/people";
@@ -9,6 +10,7 @@ import type { Actor } from "@/domain/permissions";
 import { cleanDetails, isUuid } from "./enrollment";
 import { ForbiddenError, NotFoundError } from "./errors";
 import { isSafepayConnected } from "./safepay/accounts";
+import { loadPayments } from "./safepay/load";
 
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
@@ -42,6 +44,11 @@ export type StudentDashboard = {
     state: EnrollmentState;
     paused: boolean;
     instalments: { number: number; amountMinor: number; dueDate: string; state: InstalmentState }[];
+    /** What the student does next about paying by card, and how automatic payments stand. Null when the academy doesn't take cards here. */
+    payment: {
+      step: PaymentStep | null;
+      autopay: { text: string; tone: string; next: { amountMinor: number; on: string } | null } | null;
+    } | null;
   }[];
   openCourses: OpenCourse[]; // active courses not already enrolled in (or awaiting payment)
 };
@@ -100,6 +107,12 @@ async function openCourses(db: Db, academy: Academy, studentId: string, today: s
   }));
 }
 
+async function cardPaymentsOf(db: Db, enrollmentId: string): Promise<NonNullable<StudentDashboard["enrollments"][number]["payment"]>> {
+  const { plan, agreed, autopays } = await loadPayments(db, enrollmentId);
+  const line = autopayLine(autopays);
+  return { step: nextPaymentStep(plan, agreed, autopays), autopay: line && { text: line.text, tone: line.tone, next: line.next } };
+}
+
 /**
  * Everything on the student's dashboard. Classes and due dates come only from enrolled courses;
  * a class still in progress counts as coming up, and a paused course hides its join links.
@@ -131,6 +144,9 @@ export async function getStudentDashboard(db: Db, actor: Actor, now: Date = new 
     openCourses(db, academy, student.id, today, now),
   ]);
 
+  const byCard = ids.length > 0 && (await isSafepayConnected(db, academy.id));
+  const cardPayments = new Map(byCard ? await Promise.all(ids.map(async (id) => [id, await cardPaymentsOf(db, id)] as const)) : []);
+
   const byCourse = new Map(enrolled.map((m) => [m.course.id, m]));
   const classes: ClassItem[] = sessions
     .filter((x) => x.startsAt.getTime() + x.durationMinutes * 60_000 > now.getTime()) // not over yet
@@ -157,6 +173,7 @@ export async function getStudentDashboard(db: Db, actor: Actor, now: Date = new 
           const { dueDate, state } = instalmentView(i, firstPaymentMade(enrollment.state), today);
           return { number: i.number, amountMinor: i.amountMinor, dueDate, state };
         }),
+      payment: cardPayments.get(enrollment.id) ?? null,
     })),
     openCourses: open,
   };

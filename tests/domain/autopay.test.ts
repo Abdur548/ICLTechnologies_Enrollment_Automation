@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  afterSafepay, autopayLabel, coveredNumbers, minutesBetweenChecks, nextPaymentStep, phaseOf, trialDaysUntil,
+  afterSafepay, autopayLabel, autopayLine, coveredNumbers, minutesBetweenChecks, nextPaymentStep, phaseOf, trialDaysUntil,
   type AutopayRange, type PlanLine,
 } from "@/domain/autopay";
 
@@ -133,5 +133,35 @@ describe("afterSafepay", () => {
     ["everything arranged", { declined: false, pending: false, firstPaymentMade: true, step: null }, "paid"],
   ] as const)("%s", (_, outcome, expected) => {
     expect(afterSafepay(outcome)).toBe(expected);
+  });
+});
+
+describe("an enrollment's automatic payments in one line", () => {
+  type Line = Parameters<typeof autopayLine>[0][number];
+  const one = (over: Partial<Line> = {}): Line => ({
+    status: "active", endReason: null, safepayStatus: "ACTIVE", amountMinor: 8333, nextChargeOn: "2027-02-10", lastFailure: null, ...over,
+  });
+  test("running: the next charge, and the owner can stop them", () => {
+    expect(autopayLine([one()])).toEqual({
+      text: "Automatic payments on", tone: "ok", reason: null, next: { amountMinor: 8333, on: "2027-02-10" }, canStop: true,
+    });
+  });
+  test("failing: why, and no date, because Safepay tries again when it likes", () => {
+    expect(autopayLine([one({ status: "failing", safepayStatus: "PAST_DUE", lastFailure: "Insufficient funds" })])).toEqual({
+      text: "Automatic payment failed", tone: "bad", reason: "Insufficient funds", next: null, canStop: true,
+    });
+  });
+  test("a failure from before no longer matters once they are stopped", () => {
+    expect(autopayLine([one({ status: "ended", endReason: "stopped", nextChargeOn: null, lastFailure: "Insufficient funds" })])).toEqual({
+      text: "Automatic payments stopped", tone: "warn", reason: null, next: null, canStop: false,
+    });
+  });
+  test("the latest that came to something, and nothing at all before that", () => {
+    const abandoned = one({ status: "ended", endReason: "abandoned" });
+    const waiting = one({ status: "awaiting_approval", nextChargeOn: null });
+    expect(autopayLine([abandoned, one()])?.text).toBe("Automatic payments on");
+    expect(autopayLine([one({ status: "ended", endReason: "stopped" }), abandoned])?.text).toBe("Automatic payments stopped");
+    expect(autopayLine([abandoned, waiting])).toBeNull();
+    expect(autopayLine([])).toBeNull();
   });
 });

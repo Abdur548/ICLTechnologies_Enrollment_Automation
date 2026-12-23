@@ -179,6 +179,17 @@ async function openApproval(db: Db, account: SafepayAccount, p: EnrollmentPaymen
 }
 
 /**
+ * See what became of everything a student has started at Safepay, and close an approval they didn't
+ * finish, so that nothing comes of it later. False while Safepay may still be taking a payment.
+ */
+export async function closeCheckout(db: Db, enrollmentId: string, now: Date): Promise<boolean> {
+  if ((await checkPayments(db, enrollmentId, now)).processing) return false;
+  const p = await loadPayments(db, enrollmentId);
+  const waiting = p.autopays.find((x) => x.status === "awaiting_approval");
+  return !waiting || dropApproval(db, await safepayAccountOf(db, p.academy.id), waiting, now);
+}
+
+/**
  * Give up on an approval that never went through, so that it can't be used later. The plan closes
  * first, so nobody can approve it any more. Then its subscriptions that never started are stopped:
  * left alone, Safepay would try a failed first charge again the next day.
@@ -186,7 +197,7 @@ async function openApproval(db: Db, account: SafepayAccount, p: EnrollmentPaymen
  * False when the student turns out to have approved it at the last moment. It is kept then, for the
  * next check to record.
  */
-export async function dropApproval(db: Db, account: SafepayAccount | null, autopay: Autopay, now: Date): Promise<boolean> {
+async function dropApproval(db: Db, account: SafepayAccount | null, autopay: Autopay, now: Date): Promise<boolean> {
   if (account && openedWith(account, autopay)) {
     await account.api.archivePlan(autopay.planId);
     const approvals = await account.api.subscriptionsOf(autopay.planId);

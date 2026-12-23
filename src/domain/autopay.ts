@@ -94,10 +94,30 @@ export function minutesBetweenChecks(
   return since && daysSince(since) < 7 ? DAILY : null;
 }
 
+type Shown = { status: AutopayStatus; endReason: AutopayEnd | null; safepayStatus: string | null };
+type Tone = "ok" | "warn" | "bad" | "";
+
+/**
+ * How an enrollment's automatic payments stand, for a page: the latest approval that came to
+ * something. Null when there is none. `autopays` has the oldest first.
+ */
+export function autopayLine(
+  autopays: (Shown & { amountMinor: number; nextChargeOn: string | null; lastFailure: string | null })[],
+): { text: string; tone: Tone; reason: string | null; next: { amountMinor: number; on: string } | null; canStop: boolean } | null {
+  const latest = autopays.findLast((a) => autopayLabel(a) !== null);
+  if (!latest) return null;
+  const label = autopayLabel(latest)!;
+  return {
+    ...label,
+    reason: label.tone === "bad" ? latest.lastFailure : null,
+    // After a failure Safepay picks its own day to try again.
+    next: latest.status === "active" && latest.nextChargeOn ? { amountMinor: latest.amountMinor, on: latest.nextChargeOn } : null,
+    canStop: latest.status === "active" || latest.status === "failing",
+  };
+}
+
 /** How an autopay reads to the student and the owner. Null when there is nothing to say about it. */
-export function autopayLabel(
-  a: { status: AutopayStatus; endReason: AutopayEnd | null; safepayStatus: string | null },
-): { text: string; tone: "ok" | "warn" | "bad" | "" } | null {
+export function autopayLabel(a: Shown): { text: string; tone: Tone } | null {
   if (a.status === "active") return { text: "Automatic payments on", tone: "ok" };
   if (a.status === "failing") {
     return a.safepayStatus === "PAUSED"

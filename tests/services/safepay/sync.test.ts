@@ -1,21 +1,20 @@
 import { asc, eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Db } from "@/db/client";
-import { autopays, courses, enrollments, instalments, outbox, safepayPayments } from "@/db/schema";
+import { autopays, courses, enrollments, instalments, outbox, safepayAccounts, safepayPayments } from "@/db/schema";
 import type { PaymentPlan } from "@/domain/instalments";
 import type { MessageKind } from "@/domain/messages";
 import type { Actor } from "@/domain/permissions";
 import { ValidationError } from "@/services/errors";
 import { readOutbox } from "@/services/outbox";
 import { recordInstalmentPayment } from "@/services/payments";
-import { connectSafepay } from "@/services/safepay/accounts";
 import { getPaymentView, startCheckout } from "@/services/safepay/checkout";
 import { SafepayError } from "@/services/safepay/client";
 import { checkPayments } from "@/services/safepay/sync";
 import type { ChargeStatus, FakeSafepay } from "../../helpers/fake-safepay";
 import { seedAcademy, type Seed } from "../../helpers/fixtures";
 import { confirmedEnrollment } from "../../helpers/flows";
-import { safepayEnrollment, WEBHOOK_SECRET } from "../../helpers/safepay";
+import { safepayEnrollment } from "../../helpers/safepay";
 import { createTestDb } from "../../helpers/test-db";
 
 const NOW = new Date("2027-01-10T10:00:00Z");
@@ -299,7 +298,7 @@ describe("asking Safepay", () => {
   test("what was opened with an earlier Safepay account is left alone", async () => {
     await enrolledWith();
     await approve();
-    await connectSafepay(db, s.owner, { ...fake.account(), webhookSecret: WEBHOOK_SECRET }, later(HOUR));
+    await db.update(safepayAccounts).set({ connectedAt: later(HOUR) });
     const asked = fake.requests.length;
     expect(await check(later(2 * HOUR))).toMatchObject({ pending: false, declined: false });
     expect(fake.requests).toHaveLength(asked);

@@ -1,12 +1,14 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { Db } from "@/db/client";
-import { courses, courseTeachers, enrollments, instalments, students, users } from "@/db/schema";
+import { autopays, courses, courseTeachers, enrollments, instalments, safepayPayments, students, users } from "@/db/schema";
+import { autopayLine, coveredNumbers } from "@/domain/autopay";
 import { instalmentView, type InstalmentState } from "@/domain/instalments";
 import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { ageOn, todayIn } from "@/domain/people";
 import { can, type Actor } from "@/domain/permissions";
 import { academyOf, loadAcademy, loadCourseFor } from "./access";
 import { ForbiddenError } from "./errors";
+import { isSafepayConnected } from "./safepay/accounts";
 
 const ATTENTION_DAYS = 7;
 
@@ -19,8 +21,30 @@ export type StudentRow = {
   paused: boolean;
   contact: { email: string | null; phone: string | null };
   needsAttention: boolean;
-  instalments?: { number: number; amountMinor: number; dueDate: string; state: InstalmentState; daysOverdue: number }[];
+  /** Payments: only for the owner. */
+  instalments?: {
+    number: number; amountMinor: number; dueDate: string; state: InstalmentState; daysOverdue: number;
+    /** Automatic payments will take it, so it can't be marked by hand. */
+    covered: boolean;
+    /** Null while unpaid, and where the academy has only one way to be paid. */
+    paidBy: "safepay" | "hand" | null;
+  }[];
+  autopay?: ReturnType<typeof autopayLine>;
+  /** Money Safepay took that nothing was due for. */
+  extraPayments?: { amountMinor: number; paidAt: Date; ref: string }[];
 };
+
+/** Safepay's part in an academy's payments, oldest first. */
+async function loadCardPayments(db: Db, academyId: string) {
+  const [connected, approvals, payments] = await Promise.all([
+    isSafepayConnected(db, academyId),
+    db.select().from(autopays).where(eq(autopays.academyId, academyId)).orderBy(asc(autopays.createdAt)),
+    db.select().from(safepayPayments)
+      .where(and(eq(safepayPayments.academyId, academyId), inArray(safepayPayments.status, ["applied", "extra"])))
+      .orderBy(asc(safepayPayments.paidAt)),
+  ]);
+  return { connected, approvals, payments };
+}
 
 export async function listStudents(db: Db, actor: Actor, filter: { courseId?: string }, now: Date = new Date()): Promise<StudentRow[]> {
   const academyId = academyOf(actor);
@@ -48,12 +72,12 @@ export async function listStudents(db: Db, actor: Actor, filter: { courseId?: st
   const today = todayIn(academy.timeZone, now);
   const ids = rows.map((r) => r.enrollment.id);
   const all = ids.length ? await db.select().from(instalments).where(inArray(instalments.enrollmentId, ids)).orderBy(asc(instalments.number)) : [];
+  const cards = owner ? await loadCardPayments(db, academyId) : null;
   const staleBefore = now.getTime() - ATTENTION_DAYS * 86_400_000;
 
   return rows.map(({ enrollment: e, student, courseName }) => {
-    const plan = all
-      .filter((i) => i.enrollmentId === e.id)
-      .map((i) => ({ number: i.number, amountMinor: i.amountMinor, ...instalmentView(i, firstPaymentMade(e.state), today) }));
+    const lines = all.filter((i) => i.enrollmentId === e.id);
+    const plan = lines.map((i) => ({ number: i.number, amountMinor: i.amountMinor, ...instalmentView(i, firstPaymentMade(e.state), today) }));
     const needsAttention =
       (e.state === "confirmed" && (e.confirmedAt?.getTime() ?? Infinity) <= staleBefore) ||
       plan.some((i) => i.daysOverdue >= ATTENTION_DAYS);
@@ -67,7 +91,22 @@ export async function listStudents(db: Db, actor: Actor, filter: { courseId?: st
       contact: { email: student.email, phone: student.phone },
       needsAttention,
     };
-    if (owner) row.instalments = plan;
+    if (cards) {
+      const approvals = cards.approvals.filter((a) => a.enrollmentId === e.id);
+      const payments = cards.payments.filter((p) => p.enrollmentId === e.id);
+      const covered = coveredNumbers(lines, approvals);
+      const paidBy = (line: (typeof lines)[number]) => {
+        if (line.status !== "paid") return null;
+        if (payments.some((p) => p.status === "applied" && p.number === line.number)) return "safepay";
+        return cards.connected && line.externalRef === null ? "hand" : null;
+      };
+      row.instalments = plan.map((i, n) => ({ ...i, covered: covered.includes(i.number), paidBy: paidBy(lines[n]) }));
+      row.autopay = autopayLine(approvals);
+      row.extraPayments = payments.filter((p) => p.status === "extra").map((p) => ({ amountMinor: p.amountMinor, paidAt: p.paidAt!, ref: p.ref }));
+      row.needsAttention ||= row.extraPayments.length > 0
+        || approvals.some((a) => a.status === "failing" || a.status === "stopping")
+        || (row.autopay?.tone === "bad" && plan.some((i) => i.state === "overdue")); // Safepay has given up on what is overdue
+    }
     return row;
   });
 }

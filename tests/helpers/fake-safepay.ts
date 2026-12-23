@@ -3,7 +3,9 @@ import { DateTime } from "luxon";
 
 export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED";
 
-type Payment = { owner: string; client?: string; state: string; amount: number; currency: string };
+/** `owner` names the account; its keys may be replaced. */
+type Account = { owner: string; publicKey: string };
+type Payment = { owner: string; client: string; state: string; amount: number; currency: string };
 type Plan = {
   owner: string; name: string; product: string; amount: string; currency: string; interval: string; interval_count: number;
   number_of_billing_cycles: number; trial_period_days: number; archived: boolean;
@@ -34,7 +36,7 @@ export class FakeSafepay {
   forceCycles: number | null = null;
   readonly requests: { method: string; path: string; body: unknown }[] = [];
   readonly plans = new Map<string, Plan>();
-  private accounts = new Map<string, string>(); // secret key → public key
+  private accounts = new Map<string, Account>(); // by secret key
   private payments = new Map<string, Payment>();
   private subscriptions = new Map<string, Subscription>();
   private charges = new Map<string, Charge>();
@@ -43,15 +45,22 @@ export class FakeSafepay {
   constructor(public now: () => Date = () => new Date()) {}
 
   /** Adds an academy's Safepay account. */
-  account(): { publicKey: string; secretKey: string } {
+  account(owner?: string): { publicKey: string; secretKey: string } {
     const keys = { publicKey: `sec_${randomUUID()}`, secretKey: randomBytes(32).toString("hex") };
-    this.accounts.set(keys.secretKey, keys.publicKey);
+    this.accounts.set(keys.secretKey, { owner: owner ?? keys.publicKey, publicKey: keys.publicKey });
     return keys;
   }
 
-  /** The owner made new keys in Safepay's dashboard, so the old ones no longer work. */
+  /** The keys stop working. */
   revoke(publicKey: string): void {
-    for (const [secret, key] of this.accounts) if (key === publicKey) this.accounts.delete(secret);
+    for (const [secret, account] of this.accounts) if (account.publicKey === publicKey) this.accounts.delete(secret);
+  }
+
+  /** The owner replaces an account's keys in Safepay's dashboard. */
+  replaceKeys(publicKey: string): { publicKey: string; secretKey: string } {
+    const { owner } = [...this.accounts.values()].find((account) => account.publicKey === publicKey)!;
+    this.revoke(publicKey);
+    return this.account(owner);
   }
 
   /** The student pays on Safepay's payment page. */
@@ -131,12 +140,12 @@ export class FakeSafepay {
     if (typeof this.fault === "number") return answer(this.fault, { error: "something went wrong" });
     const instead = await this.intercept?.(method, url.pathname);
     if (instead) return instead;
-    const owner = this.accounts.get(new Headers(init?.headers).get("x-sfpy-merchant-secret") ?? "");
-    if (!owner) return refused(401, "unauthorized", "strategies/secret: could not fetch client, error: Resource with this identifier not found");
-    return this.route(method, url, body, owner);
+    const account = this.accounts.get(new Headers(init?.headers).get("x-sfpy-merchant-secret") ?? "");
+    if (!account) return refused(401, "unauthorized", "strategies/secret: could not fetch client, error: Resource with this identifier not found");
+    return this.route(method, url, body, account);
   };
 
-  private route(method: string, url: URL, body: Record<string, unknown> | null, owner: string): Response {
+  private route(method: string, url: URL, body: Record<string, unknown> | null, { owner, publicKey }: Account): Response {
     const path = url.pathname;
     const mine = <T extends { owner: string }>(all: Map<string, T>, id: string) => (all.get(id)?.owner === owner ? all.get(id)! : null);
     const called = (m: string, pattern: RegExp) => (method === m ? path.match(pattern) : null);
@@ -146,10 +155,10 @@ export class FakeSafepay {
       return answer(200, { data: randomBytes(57).toString("base64"), status: { errors: [], message: "success" } });
     }
     if (called("POST", /^\/order\/payments\/v3\/$/)) {
-      if (body?.merchant_api_key !== owner) return refused(403, "client does not conform to required type");
+      if (body?.merchant_api_key !== publicKey) return refused(403, "client does not conform to required type");
       if (!(body.metadata as { source?: string } | undefined)?.source) return refused(400, "metadata.source is required");
       const ref = `track_${randomUUID()}`;
-      this.payments.set(ref, { owner, state: "TRACKER_STARTED", amount: Number(body.amount), currency: String(body.currency) });
+      this.payments.set(ref, { owner, client: publicKey, state: "TRACKER_STARTED", amount: Number(body.amount), currency: String(body.currency) });
       return this.tracker(201, ref);
     }
     if ((found = called("GET", /^\/order\/payments\/v3\/([^/]+)\/status$/))) {
@@ -221,7 +230,7 @@ export class FakeSafepay {
     const money = { currency: p.currency, amount: p.amount };
     return answer(status, {
       data: {
-        tracker: { token: ref, client: p.client ?? p.owner, environment: "sandbox", state: p.state, purchase_totals: { quote_amount: money, base_amount: money }, metadata: {} },
+        tracker: { token: ref, client: p.client, environment: "sandbox", state: p.state, purchase_totals: { quote_amount: money, base_amount: money }, metadata: {} },
       },
       status: { errors: [], message: "success" },
     });

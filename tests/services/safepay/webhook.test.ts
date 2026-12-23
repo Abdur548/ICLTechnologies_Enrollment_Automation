@@ -5,10 +5,10 @@ import type { Db } from "@/db/client";
 import { academies, autopays, courses, instalments, safepayAccounts, safepayPayments } from "@/db/schema";
 import type { PaymentPlan } from "@/domain/instalments";
 import type { Actor } from "@/domain/permissions";
-import { connectSafepay } from "@/services/safepay/accounts";
+import { connectSafepay } from "@/services/safepay/connection";
 import { startCheckout } from "@/services/safepay/checkout";
 import { stopAutopay } from "@/services/safepay/controls";
-import { checkDuePayments, checkPayments } from "@/services/safepay/sync";
+import { checkDuePayments, checkMyPayments, checkPayments } from "@/services/safepay/sync";
 import { handleNotification, signatureMatches } from "@/services/safepay/webhook";
 import type { FakeSafepay } from "../../helpers/fake-safepay";
 import type { Seed } from "../../helpers/fixtures";
@@ -79,6 +79,25 @@ describe("with an academy that has connected Safepay", () => {
   }
   const statuses = async (id = enrollmentId) =>
     (await db.select().from(instalments).where(eq(instalments.enrollmentId, id)).orderBy(asc(instalments.number))).map((l) => l.status);
+
+  /** Safepay takes a call and doesn't answer it. `passes(ms)` waits for that call, then lets this much time go by. */
+  async function whileStuck(work: (passes: (ms: number) => Promise<void>) => Promise<void>) {
+    let letGo = () => {};
+    const stuck = new Promise<void>((resolve) => { letGo = resolve; });
+    const reached = new Promise<void>((resolve) => {
+      fake.intercept = async () => { resolve(); await stuck; };
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await work(async (ms) => {
+        await reached;
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    } finally {
+      vi.useRealTimers();
+      letGo();
+    }
+  }
 
   /** A second academy with its own Safepay account and a student who has enrolled there. */
   async function anotherAcademy() {
@@ -200,21 +219,61 @@ describe("with an academy that has connected Safepay", () => {
     test("Safepay waits 10 seconds for an answer, so it gets one after 8", async () => {
       await enrolledWith();
       const sub = await running();
-      let letGo = () => {};
-      const stuck = new Promise<void>((resolve) => { letGo = resolve; });
-      const reached = new Promise<void>((resolve) => {
-        fake.intercept = async () => { resolve(); await stuck; };
-      });
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
+      await whileStuck(async (passes) => {
         const answer = notify({ id: sub });
-        await reached;
-        await vi.advanceTimersByTimeAsync(8_000);
+        await passes(8_000);
         expect(await answer).toBe(503);
-      } finally {
-        vi.useRealTimers();
-        letGo();
-      }
+      });
+    });
+  });
+
+  describe("a student opens their dashboard", () => {
+    const seconds = (n: number) => new Date(NOW.getTime() + n * 1000);
+    const open = (now: Date) => checkMyPayments(db, actor, now);
+
+    test("a payment they have just made is recorded", async () => {
+      await enrolledWith(DEPOSIT);
+      fake.pay(await openPayment());
+      await open(seconds(60));
+      expect((await statuses())[0]).toBe("paid");
+    });
+
+    test("only their own payments are asked about, and not again within 30 seconds", async () => {
+      await enrolledWith(DEPOSIT);
+      const mine = await openPayment();
+      await openPayment(await confirmedEnrollment(db, s, NOW, { studentName: "Zara Ahmed" }));
+      fake.requests.length = 0;
+      await open(seconds(29));
+      expect(fake.requests).toEqual([]);
+      await open(seconds(30));
+      expect(fake.requests.map((r) => r.path)).toEqual([`/order/payments/v3/${mine}/status`]);
+    });
+
+    test("nothing is asked while the next charge is weeks away", async () => {
+      await enrolledWith();
+      await running();
+      fake.requests.length = 0;
+      await open(after(NOW, 48));
+      expect(fake.requests).toEqual([]);
+    });
+
+    test("with Safepay down, the dashboard opens all the same", async () => {
+      await enrolledWith(DEPOSIT);
+      await openPayment();
+      fake.fault = "unreachable";
+      const log = quietly();
+      await open(seconds(60));
+      expect(log).toHaveBeenCalledOnce();
+    });
+
+    test("with Safepay slow, it waits no longer than 4 seconds", async () => {
+      await enrolledWith(DEPOSIT);
+      await openPayment();
+      await whileStuck(async (passes) => {
+        const opened = open(seconds(60));
+        await passes(4_000);
+        await opened;
+      });
     });
   });
 

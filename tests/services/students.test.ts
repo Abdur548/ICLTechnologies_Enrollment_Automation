@@ -2,13 +2,18 @@ import { describe, expect, test } from "vitest";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy } from "../helpers/fixtures";
 import { confirmedEnrollment, signedUpStudent } from "../helpers/flows";
+import { safepayEnrollment } from "../helpers/safepay";
 import { courseRoster, listSignups, listStudents } from "@/services/students";
 import { createCourse } from "@/services/courses";
 import { enrollStudent } from "@/services/enrollment";
 import { recordInstalmentPayment } from "@/services/payments";
+import { startCheckout } from "@/services/safepay/checkout";
+import { payByHand, stopAutopay } from "@/services/safepay/controls";
+import { checkPayments } from "@/services/safepay/sync";
 import { ForbiddenError, NotFoundError } from "@/services/errors";
 
 const NOW = new Date("2027-01-10T10:00:00Z");
+const FEB = new Date("2027-02-10T10:00:00Z");
 const days = (n: number) => new Date(NOW.getTime() + n * 86_400_000);
 
 
@@ -62,6 +67,77 @@ describe("listStudents", () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);
     await expect(listStudents(db, { userId: "x", role: "student", academyId: s.academy.id, studentId: "y" }, {}, NOW)).rejects.toThrow(ForbiddenError);
+  });
+});
+
+describe("card payments, as the owner sees them", () => {
+  /** A student whose first instalment was charged; `twice` when they approved in two tabs. */
+  async function paying(opts: { twice?: boolean } = {}) {
+    const db = await createTestDb();
+    const { s, fake, actor, enrollmentId } = await safepayEnrollment(db, NOW);
+    const planId = new URL((await startCheckout(db, actor, enrollmentId, NOW)).url).searchParams.get("plan_id")!;
+    const sub = fake.approve(planId);
+    if (opts.twice) fake.approve(planId);
+    await checkPayments(db, enrollmentId, NOW);
+    const row = async (now = NOW) => (await listStudents(db, s.owner, {}, now))[0];
+    return { db, s, fake, sub, enrollmentId, row };
+  }
+  const lines = (row: Awaited<ReturnType<typeof listStudents>>[number]) => row.instalments!.map((i) => [i.number, i.state, i.covered, i.paidBy]);
+
+  test("what automatic payments cover, how each instalment was paid, and when the next one comes", async () => {
+    const { db, s, enrollmentId, row } = await paying();
+    expect(await row()).toMatchObject({
+      autopay: { text: "Automatic payments on", tone: "ok", reason: null, next: { amountMinor: 10000, on: "2027-02-10" }, canStop: true },
+      extraPayments: [], needsAttention: false,
+    });
+    expect(lines(await row())).toEqual([[1, "paid", false, "safepay"], [2, "due", true, null], [3, "due", true, null]]);
+    await stopAutopay(db, s.owner, enrollmentId, NOW);
+    await payByHand(db, s.owner, { enrollmentId, number: 2, how: "paid" }, NOW);
+    await payByHand(db, s.owner, { enrollmentId, number: 3, how: "waived" }, NOW);
+    expect(lines(await row())).toEqual([[1, "paid", false, "safepay"], [2, "paid", false, "hand"], [3, "waived", false, null]]);
+    expect(await row()).toMatchObject({ autopay: { text: "Automatic payments stopped", canStop: false }, needsAttention: false });
+  });
+
+  test("a payment nothing was due for is listed until it is refunded, and needs attention", async () => {
+    const { row } = await paying({ twice: true });
+    expect(await row()).toMatchObject({
+      extraPayments: [{ amountMinor: 10000, paidAt: NOW, ref: expect.stringMatching(/^txn_/) }], needsAttention: true,
+    });
+  });
+
+  test("a failed charge needs attention at once, and says why, also after Safepay has given up", async () => {
+    const { db, fake, sub, enrollmentId, row } = await paying();
+    const txn = fake.charge(sub, "RETRY", FEB);
+    await checkPayments(db, enrollmentId, FEB);
+    expect(await row(FEB)).toMatchObject({ needsAttention: true, autopay: { text: "Automatic payment failed", reason: "Insufficient funds", next: null, canStop: true } });
+    const later = new Date(FEB.getTime() + 3 * 86_400_000);
+    fake.setCharge(txn, "FAILED");
+    await checkPayments(db, enrollmentId, later);
+    expect(await row(later)).toMatchObject({ needsAttention: true, autopay: { text: "Automatic payments failed", reason: "Insufficient funds", canStop: false } });
+  });
+
+  test("a stop that Safepay hasn't confirmed needs attention", async () => {
+    const { db, s, fake, enrollmentId, row } = await paying();
+    fake.fault = "unreachable";
+    expect(await stopAutopay(db, s.owner, enrollmentId, NOW)).toEqual({ stopped: false });
+    expect(await row()).toMatchObject({ needsAttention: true, autopay: { text: "Stopping automatic payments", canStop: false } });
+  });
+
+  test("a teacher sees none of it", async () => {
+    const { db, s } = await paying({ twice: true });
+    const [row] = await listStudents(db, s.teacher, {}, NOW);
+    expect(row).toMatchObject({ studentName: "Ali Khan", needsAttention: false });
+    for (const field of ["instalments", "autopay", "extraPayments"]) expect(row).not.toHaveProperty(field);
+  });
+
+  test("an academy without card payments sees plain payments", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    const { enrollmentId } = await confirmedEnrollment(db, s, NOW);
+    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
+    const [row] = await listStudents(db, s.owner, {}, NOW);
+    expect(lines(row)).toEqual([[1, "paid", false, null], [2, "due", false, null], [3, "due", false, null]]);
+    expect(row).toMatchObject({ autopay: null, extraPayments: [] });
   });
 });
 

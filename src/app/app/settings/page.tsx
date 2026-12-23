@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { Notice, type SearchParams } from "@/components/Notice";
 import { requireStaff } from "@/lib/staff";
-import { safepayConnection } from "@/services/safepay/accounts";
+import { safepayConnection } from "@/services/safepay/connection";
 import { connectSafepayAction, disconnectSafepayAction, saveSettingsAction } from "../actions";
 
 type Connection = Awaited<ReturnType<typeof safepayConnection>>;
@@ -26,6 +26,16 @@ function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl 
           {live ? "Students pay by card, and the money goes straight to your Safepay account." : "Only Safepay's test cards work, and no real money moves."}
         </p>
         <p className="muted">Safepay tells us about payments at {address}.</p>
+        <details>
+          <summary>Enter new keys</summary>
+          <form action={connectSafepayAction} className="stack">
+            <Keys />
+            <label>Shared secret (leave empty to keep the one we have)
+              <input type="password" name="webhookSecret" autoComplete="off" />
+            </label>
+            <button>Save new keys</button>
+          </form>
+        </details>
         <form action={disconnectSafepayAction}><button className="secondary">Disconnect Safepay</button></form>
       </>
     );
@@ -36,15 +46,23 @@ function CardPayments({ connection: { state, env, publicKeyEnd, notificationUrl 
         Connect your academy&apos;s own Safepay account, and students pay by card when they enroll. The money goes straight to
         you: ICL never holds it.
       </p>
-      <label>Public key <input name="publicKey" required autoComplete="off" spellCheck={false} /></label>
-      <label>Secret key <input type="password" name="secretKey" required autoComplete="off" /></label>
-      <p className="muted">Both are under Developers in your Safepay dashboard. We check them with Safepay, then store them encrypted.</p>
+      <Keys />
       <label>Shared secret{live ? "" : " (not needed while testing)"}
         <input type="password" name="webhookSecret" required={live} autoComplete="off" />
       </label>
       <p className="muted">To get it, add this address in Safepay: {address}. Then open Details beside it.</p>
       <button>Connect Safepay</button>
     </form>
+  );
+}
+
+function Keys() {
+  return (
+    <>
+      <label>Public key <input name="publicKey" required autoComplete="off" spellCheck={false} /></label>
+      <label>Secret key <input type="password" name="secretKey" required autoComplete="off" /></label>
+      <p className="muted">Both are under Developers in your Safepay dashboard. We check them with Safepay, then store them encrypted.</p>
+    </>
   );
 }
 

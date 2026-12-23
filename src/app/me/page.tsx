@@ -7,7 +7,8 @@ import { describePlan, formatDate, formatDateTime, formatMoney } from "@/domain/
 import type { InstalmentState } from "@/domain/instalments";
 import type { EnrollmentState } from "@/domain/lifecycle";
 import { requireActor } from "@/lib/actor";
-import { getStudentDashboard } from "@/services/student-view";
+import { checkMyPayments } from "@/services/safepay/sync";
+import { getStudentDashboard, type StudentDashboard } from "@/services/student-view";
 import { appUrl } from "@/services/tokens";
 import { resendVerificationAction, saveDetailsAction } from "./actions";
 
@@ -26,6 +27,26 @@ function instalmentText(state: InstalmentState, dueDate: string): string {
   return `Due ${formatDate(dueDate)}`;
 }
 
+/** The next thing to do about paying by card, if any, and how automatic payments stand. */
+function CardPayments({ enrollment, money }: { enrollment: StudentDashboard["enrollments"][number]; money: (minor: number) => string }) {
+  const { enrollmentId, courseName, state, payment } = enrollment;
+  if (!payment) return null;
+  const { step, autopay } = payment;
+  const action = step?.kind === "approve" || state === "confirmed" ? "Finish payment setup" : "Pay now";
+  return (
+    <>
+      {autopay && (
+        <p>
+          <span className={`badge ${autopay.tone}`}>{autopay.text}</span>
+          {autopay.next && ` Next: ${money(autopay.next.amountMinor)} on ${formatDate(autopay.next.on)}.`}
+          {autopay.tone === "bad" && !step && " Safepay will try again in a day or two. Check that your card works and has enough money on it."}
+        </p>
+      )}
+      {step && <Link className="button" href={`/me/pay/${enrollmentId}`} aria-label={`${action} for ${courseName}`}>{action}</Link>}
+    </>
+  );
+}
+
 /** Outside production no email is sent, so the confirm link arrives in ?dev=. Only a link to our own confirm page is shown. */
 function devVerifyLink(value: string): string | null {
   if (process.env.NODE_ENV === "production") return null;
@@ -34,6 +55,7 @@ function devVerifyLink(value: string): string | null {
 
 export default async function StudentHomePage({ searchParams }: { searchParams: SearchParams }) {
   const actor = await requireActor("student");
+  await checkMyPayments(getDb(), actor);
   const [home, sp] = await Promise.all([getStudentDashboard(getDb(), actor), searchParams]);
   const tz = home.academy.timeZone;
   const money = (minor: number) => formatMoney(minor, home.academy.currency);
@@ -138,6 +160,7 @@ export default async function StudentHomePage({ searchParams }: { searchParams: 
                       </li>
                     ))}
                   </ul>
+                  <CardPayments enrollment={e} money={money} />
                 </div>
               );
             })

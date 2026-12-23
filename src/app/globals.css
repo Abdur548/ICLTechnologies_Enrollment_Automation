@@ -68,6 +68,13 @@ ul.plain li:last-child { border-bottom: 0; }
 .payments h3 { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px; font-size: 1.05rem; }
 ul.instalments { list-style: none; margin: 0; padding: 0; }
 ul.instalments li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.payments ul.instalments + p { margin: 4px 0 0; }
+.payments > a.button { margin-top: 12px; }
+.payment-line { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-bottom: 6px; }
+td > .notice { margin: 8px 0 0; }
+details { margin-bottom: 14px; }
+summary { cursor: pointer; color: var(--accent); }
+details[open] > summary { margin-bottom: 12px; }
 .course-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .course-card { display: grid; gap: 4px; align-content: start; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
 .course-card h3 { margin: 0 0 2px; font-size: 1.15rem; }

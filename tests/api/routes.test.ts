@@ -13,7 +13,7 @@ import { POST as sentPOST } from "@/app/api/n8n/sent/route";
 import { POST as paymentPOST } from "@/app/api/payments/confirmed/route";
 import { POST as safepayPOST } from "@/app/api/safepay/webhook/route";
 import { checkApiKey } from "@/lib/api-key";
-import { connectSafepay } from "@/services/safepay/accounts";
+import { connectSafepay } from "@/services/safepay/connection";
 import { startCheckout } from "@/services/safepay/checkout";
 
 const N8N = "n8n-test-key";

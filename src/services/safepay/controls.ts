@@ -3,8 +3,7 @@ import type { Db } from "@/db/client";
 import { autopays } from "@/db/schema";
 import type { Actor } from "@/domain/permissions";
 import { checkoutOpen, loadEnrollmentFor, recordInstalmentPayment, waiveInstalment } from "../payments";
-import { safepayAccountOf } from "./accounts";
-import { dropApproval } from "./checkout";
+import { closeCheckout } from "./checkout";
 import { SafepayError } from "./client";
 import { loadPayments } from "./load";
 import { checkPayments } from "./sync";
@@ -35,14 +34,10 @@ export async function payByHand(
   db: Db, actor: Actor, input: { enrollmentId: string; number: number; how: "paid" | "waived" }, now: Date = new Date(),
 ): Promise<{ alreadyPaid: boolean; enrolledNow: boolean }> {
   const { enrollmentId, number, how } = input;
-  const { academy } = await loadEnrollmentFor(db, actor, enrollmentId, "payments.mark");
-  const waiting = async () => (await loadPayments(db, enrollmentId)).autopays.find((a) => a.status === "awaiting_approval");
-  const { payments } = await loadPayments(db, enrollmentId);
-  if (payments.some((x) => x.status === "open") || (await waiting())) {
-    if ((await checkPayments(db, enrollmentId, now)).processing) throw checkoutOpen();
-    const approval = await waiting();
-    if (approval && !(await dropApproval(db, await safepayAccountOf(db, academy.id), approval, now))) throw checkoutOpen();
-  }
+  await loadEnrollmentFor(db, actor, enrollmentId, "payments.mark");
+  const { payments, autopays: approvals } = await loadPayments(db, enrollmentId);
+  const unfinished = payments.some((x) => x.status === "open") || approvals.some((a) => a.status === "awaiting_approval");
+  if (unfinished && !(await closeCheckout(db, enrollmentId, now))) throw checkoutOpen();
   return how === "paid"
     ? recordInstalmentPayment(db, actor, { enrollmentId, number }, now)
     : waiveInstalment(db, actor, enrollmentId, number, now);

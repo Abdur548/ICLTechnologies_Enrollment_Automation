@@ -2,10 +2,9 @@ import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { Db } from "@/db/client";
 import { academies, safepayAccounts } from "@/db/schema";
-import {
-  connectSafepay, disconnectSafepay, isSafepayConnected, safepayAccountOf, safepayConnection,
-} from "@/services/safepay/accounts";
+import { isSafepayConnected, safepayAccountOf } from "@/services/safepay/accounts";
 import { SafepayError } from "@/services/safepay/client";
+import { connectSafepay, disconnectSafepay, safepayConnection } from "@/services/safepay/connection";
 import { ValidationError } from "@/services/errors";
 import type { FakeSafepay } from "../../helpers/fake-safepay";
 import { seedAcademy, type Seed } from "../../helpers/fixtures";
@@ -78,6 +77,16 @@ describe("connecting an academy's Safepay account", () => {
     await connectSafepay(db, s.otherOwner, keysOf(keys), NOW);
     expect(await failure(connectSafepay(db, s.owner, keysOf(keys), NOW))).toBe("safepay_in_use");
     expect(await isSafepayConnected(db, s.academy.id)).toBe(false);
+  });
+
+  test("entering the same keys again only changes the shared secret, and only when one is given", async () => {
+    const keys = fake.account();
+    const later = new Date(NOW.getTime() + 86_400_000);
+    await connectSafepay(db, s.owner, { ...keys, webhookSecret: "first" }, NOW);
+    await connectSafepay(db, s.owner, keysOf(keys), later);
+    expect(await safepayAccountOf(db, s.academy.id)).toMatchObject({ connectedAt: NOW, webhookSecret: "first" });
+    await connectSafepay(db, s.owner, { ...keys, webhookSecret: "second" }, later);
+    expect(await safepayAccountOf(db, s.academy.id)).toMatchObject({ connectedAt: NOW, webhookSecret: "second" });
   });
 
   test("new keys replace the old ones, and disconnecting removes them", async () => {

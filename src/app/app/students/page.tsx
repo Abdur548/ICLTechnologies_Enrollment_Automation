@@ -1,14 +1,55 @@
 import { Notice, one, type SearchParams } from "@/components/Notice";
 import { formatDate, formatMoney } from "@/domain/format";
 import type { EnrollmentState } from "@/domain/lifecycle";
+import { todayIn } from "@/domain/people";
 import { requireStaff } from "@/lib/staff";
 import { listCourses } from "@/services/courses";
-import { listStudents } from "@/services/students";
-import { markPaidAction, pauseAction, waiveAction } from "../actions";
+import { listStudents, type StudentRow } from "@/services/students";
+import { markPaidAction, pauseAction, stopAutopayAction, waiveAction } from "../actions";
 
 const STATE: Record<EnrollmentState, string> = {
   confirmed: "Confirmed, awaiting payment", paid: "Paid", enrolled: "Enrolled",
 };
+
+const PAID_BY = { safepay: "Paid through Safepay", hand: "Paid, marked by hand" };
+
+/** One student's payments, for the owner. */
+function Payments({ row, currency, timeZone }: { row: StudentRow; currency: string; timeZone: string }) {
+  const { enrollmentId, autopay } = row;
+  const money = (minor: number) => formatMoney(minor, currency);
+  return (
+    <>
+      {autopay && (
+        <div className="payment-line">
+          <span className={`badge ${autopay.tone}`}>{autopay.text}{autopay.reason && `: ${autopay.reason}`}</span>
+          {autopay.next && ` Next: ${money(autopay.next.amountMinor)} on ${formatDate(autopay.next.on)}.`}
+          {autopay.canStop && (
+            <form action={stopAutopayAction.bind(null, enrollmentId)} className="inline"><button className="secondary small">Stop automatic payments</button></form>
+          )}
+        </div>
+      )}
+      {row.instalments?.map((i) => (
+        <div key={i.number} className="payment-line">
+          #{i.number} {money(i.amountMinor)} · due {formatDate(i.dueDate)}{" "}
+          {i.state === "paid" && <span className="badge ok">{i.paidBy ? PAID_BY[i.paidBy] : "Paid"}</span>}
+          {i.state === "waived" && <span className="badge">Waived</span>}
+          {i.state === "overdue" && <span className="badge bad">{i.daysOverdue} days overdue</span>}
+          {(i.state === "due" || i.state === "overdue") && !i.covered && (
+            <>
+              <form action={markPaidAction.bind(null, enrollmentId, i.number)} className="inline"><button className="small">Mark as paid</button></form>
+              <form action={waiveAction.bind(null, enrollmentId, i.number)} className="inline"><button className="secondary small">Waive</button></form>
+            </>
+          )}
+        </div>
+      ))}
+      {row.extraPayments?.map((x) => (
+        <p key={x.ref} className="notice warn">
+          Extra payment of {money(x.amountMinor)} on {formatDate(todayIn(timeZone, x.paidAt))} ({x.ref}). Refund it in Safepay if you haven&apos;t.
+        </p>
+      ))}
+    </>
+  );
+}
 
 export default async function StudentsPage({ searchParams }: { searchParams: SearchParams }) {
   const { actor, academy, db } = await requireStaff();
@@ -38,25 +79,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Sea
               <td>{r.studentName}{r.needsAttention && <> <span className="badge warn">Needs attention</span></>}</td>
               <td>{r.courseName ?? <span className="muted">Not chosen</span>}</td>
               <td>{STATE[r.state]}{r.paused && <> <span className="badge bad">Paused</span></>}</td>
-              {isOwner && (
-                <td>
-                  {r.instalments?.map((i) => (
-                    <div key={i.number} style={{ marginBottom: 4 }}>
-                      #{i.number} {formatMoney(i.amountMinor, academy.currency)} · due {formatDate(i.dueDate)}{" "}
-                      {i.state === "paid" && <span className="badge ok">Paid</span>}
-                      {i.state === "waived" && <span className="badge">Waived</span>}
-                      {i.state === "overdue" && <span className="badge bad">{i.daysOverdue} days overdue</span>}
-                      {(i.state === "due" || i.state === "overdue") && (
-                        <>
-                          {" "}
-                          <form action={markPaidAction.bind(null, r.enrollmentId, i.number)} className="inline"><button className="small">Mark as paid</button></form>{" "}
-                          <form action={waiveAction.bind(null, r.enrollmentId, i.number)} className="inline"><button className="secondary small">Waive</button></form>
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </td>
-              )}
+              {isOwner && <td><Payments row={r} currency={academy.currency} timeZone={academy.timeZone} /></td>}
               {isOwner && (
                 <td>
                   {r.state === "enrolled" && (
@@ -71,7 +94,7 @@ export default async function StudentsPage({ searchParams }: { searchParams: Sea
           {rows.length === 0 && <tr><td colSpan={5} className="muted">No students here yet. Students appear here once they enroll from their account.</td></tr>}
         </tbody>
       </table>
-      {isOwner && <p className="muted">Pausing hides class links and stops class reminders until you resume. Payment reminders continue.</p>}
+      {isOwner && <p className="muted">Pausing hides class links and stops class reminders until you resume. Payment reminders and automatic payments continue.</p>}
     </>
   );
 }

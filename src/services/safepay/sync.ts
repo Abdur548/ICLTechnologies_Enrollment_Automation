@@ -4,7 +4,9 @@ import { academies, autopays, enrollments, instalments, safepayAccounts, safepay
 import { minutesBetweenChecks, phaseOf } from "@/domain/autopay";
 import { addMonths } from "@/domain/instalments";
 import { todayIn } from "@/domain/people";
+import type { Actor } from "@/domain/permissions";
 import { lockEnrollment, recordInstalmentPayment } from "../payments";
+import { waitAtMost } from "../wait";
 import { openedWith, safepayAccountOf, siteEnv, type SafepayAccount } from "./accounts";
 import type { SafepayCharge, SafepayPayment, SafepaySubscription } from "./client";
 import { loadPayments, type EnrollmentPayments } from "./load";
@@ -80,47 +82,74 @@ const AT_ONCE = 5;
  */
 export async function checkDuePayments(db: Db, now: Date, budgetMs = 20_000): Promise<{ checked: number; failed: number }> {
   const startedAt = performance.now();
-  const waiting = await dueForACheck(db, now);
+  const due = (await watched(db, now)).filter((x) => lastCheckedBefore(x, now, x.everyMinutes * MINUTE_MS));
+  const waiting = idsOf(due.sort((a, b) => (a.checkedAt?.getTime() ?? 0) - (b.checkedAt?.getTime() ?? 0)));
   const done = { checked: 0, failed: 0 };
   async function checkOneAfterAnother() {
     while (waiting.length > 0 && performance.now() - startedAt < budgetMs) {
-      const enrollmentId = waiting.shift()!;
-      try {
-        await checkPayments(db, enrollmentId, now);
-        done.checked += 1;
-      } catch (e) {
-        done.failed += 1;
-        console.error(`The payments of enrollment ${enrollmentId} could not be checked`, e);
-      }
+      done[(await tryToCheck(db, waiting.shift()!, now)) ? "checked" : "failed"] += 1;
     }
   }
   await Promise.all(Array.from({ length: AT_ONCE }, checkOneAfterAnother));
   return done;
 }
 
-/** Enrollments with something at Safepay to ask about now. An academy that is switched off still has to hear what was charged. */
-async function dueForACheck(db: Db, now: Date): Promise<string[]> {
+/**
+ * Before a student's dashboard is shown: have they just paid? It never fails, and waits no longer
+ * than 4 seconds, because the page is useful without it.
+ */
+export async function checkMyPayments(db: Db, actor: Actor, now: Date = new Date()): Promise<void> {
+  const { studentId } = actor;
+  if (!studentId) return;
+  async function check() {
+    const mine = (await watched(db, now, studentId!)).filter((x) => x.everyMinutes === 0 && lastCheckedBefore(x, now, 30_000));
+    await Promise.all(idsOf(mine).map((id) => tryToCheck(db, id, now)));
+  }
+  await waitAtMost(4_000, check()).catch((e: unknown) => console.error("A student's payments could not be checked", e));
+}
+
+/** False when Safepay couldn't be asked. The next check tries again. */
+async function tryToCheck(db: Db, enrollmentId: string, now: Date): Promise<boolean> {
+  try {
+    await checkPayments(db, enrollmentId, now);
+    return true;
+  } catch (e) {
+    console.error(`The payments of enrollment ${enrollmentId} could not be checked`, e);
+    return false;
+  }
+}
+
+/** An enrollment with something at Safepay that may still change. `everyMinutes`: 0 means at every check. */
+type Watched = { enrollmentId: string; checkedAt: Date | null; everyMinutes: number };
+
+const idsOf = (all: Watched[]) => [...new Set(all.map((x) => x.enrollmentId))];
+const lastCheckedBefore = (x: Watched, now: Date, ms: number) => !x.checkedAt || now.getTime() - x.checkedAt.getTime() >= ms;
+
+/** Everybody's, or one student's. An academy that is switched off still has to hear what was charged. */
+async function watched(db: Db, now: Date, studentId?: string): Promise<Watched[]> {
   const env = siteEnv();
   if (!env) return [];
+  const theirs = studentId ? eq(enrollments.studentId, studentId) : undefined;
   // Only what was started with the Safepay account the academy uses now: we can't ask about anything else.
   const canAsk = (row: typeof autopays | typeof safepayPayments) =>
     and(eq(safepayAccounts.academyId, row.academyId), eq(safepayAccounts.environment, env), gte(row.openedAt, safepayAccounts.connectedAt));
-  const open = await db.select({ id: enrollments.id, checkedAt: enrollments.safepayCheckedAt }).from(safepayPayments)
+  const open = await db.select({ enrollmentId: enrollments.id, checkedAt: enrollments.safepayCheckedAt }).from(safepayPayments)
     .innerJoin(enrollments, eq(enrollments.id, safepayPayments.enrollmentId))
     .innerJoin(safepayAccounts, canAsk(safepayPayments))
-    .where(eq(safepayPayments.status, "open"));
-  const approvals = await db.select({ id: enrollments.id, checkedAt: enrollments.safepayCheckedAt, autopay: autopays, timeZone: academies.timeZone }).from(autopays)
+    .where(and(eq(safepayPayments.status, "open"), theirs));
+  const approvals = await db.select({ enrollmentId: enrollments.id, checkedAt: enrollments.safepayCheckedAt, autopay: autopays, timeZone: academies.timeZone })
+    .from(autopays)
     .innerJoin(enrollments, eq(enrollments.id, autopays.enrollmentId))
     .innerJoin(academies, eq(academies.id, autopays.academyId))
     .innerJoin(safepayAccounts, canAsk(autopays))
-    .where(or(ne(autopays.status, "ended"), gte(autopays.endedAt, new Date(now.getTime() - 7 * DAY_MS))));
-
-  const isDue = ({ autopay, checkedAt, timeZone }: (typeof approvals)[number]) => {
-    const minutes = minutesBetweenChecks(autopay, now, todayIn(timeZone, now));
-    return minutes !== null && (!checkedAt || now.getTime() - checkedAt.getTime() >= minutes * MINUTE_MS);
-  };
-  const due = new Map([...open, ...approvals.filter(isDue)].map((x) => [x.id, x.checkedAt?.getTime() ?? 0]));
-  return [...due].sort(([, a], [, b]) => a - b).map(([id]) => id);
+    .where(and(or(ne(autopays.status, "ended"), gte(autopays.endedAt, new Date(now.getTime() - 7 * DAY_MS))), theirs));
+  return [
+    ...open.map((x) => ({ ...x, everyMinutes: 0 })),
+    ...approvals.flatMap(({ autopay, timeZone, ...x }) => {
+      const everyMinutes = minutesBetweenChecks(autopay, now, todayIn(timeZone, now));
+      return everyMinutes === null ? [] : [{ ...x, everyMinutes }];
+    }),
+  ];
 }
 
 async function look(db: Db, account: SafepayAccount, enrollmentId: string, now: Date, include: string | undefined, stopped: string[] | null): Promise<Found> {

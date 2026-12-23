@@ -8,9 +8,9 @@ import { ValidationError } from "@/services/errors";
 import { createCourse, inviteTeacher, updateCourse } from "@/services/courses";
 import { addAssignment, addSession, addSessionSeries, cancelSession, moveSession } from "@/services/schedule";
 import { updateAcademySettings } from "@/services/academies";
-import { recordInstalmentPayment, setPaused, waiveInstalment } from "@/services/payments";
-import { connectSafepay, disconnectSafepay } from "@/services/safepay/accounts";
-
+import { setPaused } from "@/services/payments";
+import { connectSafepay, disconnectSafepay } from "@/services/safepay/connection";
+import { payByHand, stopAutopay } from "@/services/safepay/controls";
 
 function money(fd: FormData, name: string): number {
   const v = parseMoney(str(fd, name));
@@ -149,15 +149,26 @@ export async function inviteTeacherAction(fd: FormData) {
     withParam("/app/teachers", "ok", `Invitation sent. They have been emailed a link to set their password.${devLink("Set-password link (dev)", setPasswordUrl)}`));
 }
 
+/** The student may have paid it by card a moment ago, and then the owner has to know that nothing changed. */
+async function byHand(enrollmentId: string, number: number, how: "paid" | "waived", done: string) {
+  const { actor, db } = await requireStaff();
+  await act("/app/students", () => payByHand(db, actor, { enrollmentId, number, how }), ({ alreadyPaid }) =>
+    withParam("/app/students", "ok", `Instalment ${number} ${alreadyPaid ? "was already paid or waived. Nothing changed." : done}`));
+}
 
 export async function markPaidAction(enrollmentId: string, number: number) {
-  const { actor, db } = await requireStaff();
-  await act("/app/students", () => recordInstalmentPayment(db, actor, { enrollmentId, number }), `/app/students?ok=Instalment ${number} marked as paid`);
+  await byHand(enrollmentId, number, "paid", "marked as paid");
 }
 
 export async function waiveAction(enrollmentId: string, number: number) {
+  await byHand(enrollmentId, number, "waived", "waived");
+}
+
+export async function stopAutopayAction(enrollmentId: string) {
   const { actor, db } = await requireStaff();
-  await act("/app/students", () => waiveInstalment(db, actor, enrollmentId, number), `/app/students?ok=Instalment ${number} waived`);
+  await act("/app/students", () => stopAutopay(db, actor, enrollmentId), ({ stopped }) => (stopped
+    ? withParam("/app/students", "ok", "Automatic payments stopped")
+    : withParam("/app/students", "error", "Safepay hasn't confirmed yet. We'll keep trying.")));
 }
 
 export async function pauseAction(enrollmentId: string, paused: boolean) {
