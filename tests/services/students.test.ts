@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy } from "../helpers/fixtures";
 import { confirmedEnrollment, signedUpStudent } from "../helpers/flows";
@@ -11,9 +11,6 @@ import { ForbiddenError, NotFoundError } from "@/services/errors";
 const NOW = new Date("2027-01-10T10:00:00Z");
 const days = (n: number) => new Date(NOW.getTime() + n * 86_400_000);
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
 
 describe("listStudents", () => {
   test("the owner sees instalments; a teacher sees status only, for their own courses", async () => {
@@ -70,11 +67,13 @@ describe("listStudents", () => {
 
 describe("courseRoster", () => {
   test("the course's teacher and the owner see enrolled students with age and contact, never payments", async () => {
-    vi.stubEnv("DEMO_PAYMENTS", "1");
     const db = await createTestDb();
     const s = await seedAcademy(db);
     const { actor } = await signedUpStudent(db, s, NOW, { email: "zara@example.com" });
-    await enrollStudent(db, actor, s.course.id, { name: "Zara Ahmed", dateOfBirth: "2009-05-14", phone: "07911 123456" }, { ip: "127.0.0.1", paymentMode: "demo" }, NOW);
+    const { enrollmentId } = await enrollStudent(
+      db, actor, s.course.id, { name: "Zara Ahmed", dateOfBirth: "2009-05-14", phone: "07911 123456" }, { ip: "127.0.0.1", autopayText: null }, NOW,
+    );
+    await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
     await confirmedEnrollment(db, s, NOW); // Ali, still awaiting payment: not on the roster yet
     const roster = [{ studentName: "Zara Ahmed", age: 17, email: "zara@example.com", phone: "+447911123456", enrolledAt: NOW, paused: false }];
     expect(await courseRoster(db, s.teacher, s.course.id, NOW)).toEqual(roster);

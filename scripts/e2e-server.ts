@@ -1,7 +1,7 @@
 /**
  * Throwaway local stack, for the end-to-end test and `npm run dev:local`: an in-memory Postgres
  * (PGlite) on a local port, migrated and seeded with the demo academy and accounts
- * (scripts/demo-data.ts), then `next dev` pointed at it with demo payments switched on.
+ * (scripts/demo-data.ts), then `next dev` pointed at it.
  * Everything is lost when it stops.
  */
 import { spawn } from "node:child_process";
@@ -36,7 +36,6 @@ async function main() {
       APP_URL: `http://localhost:${APP_PORT}`,
       N8N_API_KEY: "e2e-n8n-key",
       PAYMENTS_API_KEY: "e2e-payments-key",
-      DEMO_PAYMENTS: "1",
     },
   });
   const stop = async () => {

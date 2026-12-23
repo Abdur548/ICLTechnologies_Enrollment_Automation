@@ -66,7 +66,7 @@ describe("listAcademies", () => {
     const { courseId } = await createCourse(db, s.owner, {
       name: "Art", priceMinor: 100, startDate: "2027-01-01", endDate: "2027-02-01", paymentPlan: { kind: "equal", count: 1 }, teacherIds: [],
     });
-    const art = await enrollStudent(db, bilal.actor, courseId, { name: "Bilal Butt", dateOfBirth: "2000-04-01", phone: "07912 345678" }, { ip: "127.0.0.1", paymentMode: "manual" }, NOW);
+    const art = await enrollStudent(db, bilal.actor, courseId, { name: "Bilal Butt", dateOfBirth: "2000-04-01", phone: "07912 345678" }, { ip: "127.0.0.1", autopayText: null }, NOW);
     await recordInstalmentPayment(db, s.owner, { enrollmentId: art.enrollmentId, number: 1 }, NOW);
     await updateCourse(db, s.owner, courseId, { active: false });
 

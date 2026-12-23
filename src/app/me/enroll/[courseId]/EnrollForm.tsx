@@ -5,13 +5,15 @@ import type { EnrollState } from "@/app/me/actions";
 
 type Details = { name: string; dateOfBirth: string; phone: string };
 
-export function EnrollForm({ action, defaults, academyName, termsUrl, submitLabel, note }: {
+export function EnrollForm({ action, defaults, academyName, termsUrl, autopayText, submitLabel, note }: {
   action: (state: EnrollState, fd: FormData) => Promise<EnrollState>;
   defaults: Details;
   academyName: string;
   termsUrl: string | null;
+  /** What will be charged automatically, which the student agrees to. Null when nothing will be. */
+  autopayText: string | null;
   submitLabel: string;
-  note: string | null;
+  note: string;
 }) {
   const [state, formAction, pending] = useActionState(action, {});
   const v = state.values ?? defaults;
@@ -41,8 +43,15 @@ export function EnrollForm({ action, defaults, academyName, termsUrl, submitLabe
         <input type="checkbox" name="messages" required />
         <span>I agree to my details being used to send me class and payment messages</span>
       </label>
-      {note && <p className="muted">{note}</p>}
-      <button disabled={pending}>{pending ? "Enrolling…" : submitLabel}</button>
+      {autopayText && (
+        <label className="check">
+          <input type="checkbox" name="autopay" required />
+          <input type="hidden" name="autopayText" value={autopayText} />
+          <span>I agree to pay {autopayText}</span>
+        </label>
+      )}
+      <p className="muted">{note}</p>
+      <button disabled={pending}>{pending ? "One moment…" : submitLabel}</button>
     </form>
   );
 }

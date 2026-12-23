@@ -1,13 +1,14 @@
 import { and, asc, count, eq, gte, inArray, lte } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, assignments, classSessions, courses, enrollments, instalments, students, users } from "@/db/schema";
-import { summariseSchedule } from "@/domain/format";
+import { describeAutopay, summariseSchedule } from "@/domain/format";
 import { generateInstalments, instalmentView, type InstalmentState, type PlannedInstalment } from "@/domain/instalments";
 import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { todayIn } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
 import { cleanDetails, isUuid } from "./enrollment";
 import { ForbiddenError, NotFoundError } from "./errors";
+import { isSafepayConnected } from "./safepay/accounts";
 
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
@@ -161,13 +162,20 @@ export async function getStudentDashboard(db: Db, actor: Actor, now: Date = new 
   };
 }
 
-/** One course the student can join, for the enrollment page, with what the page needs to prefill. */
+/**
+ * One course the student can join, for the enrollment page, with what the page needs to prefill.
+ * `payOnline`: they pay by card on Safepay's page. `autopayText`: the automatic payments they must agree to first, if any.
+ */
 export async function getCourseForEnrollment(db: Db, actor: Actor, courseId: string, now: Date = new Date()) {
   const { student, user, academy } = await loadStudent(db, actor);
   if (!isUuid(courseId)) throw new NotFoundError();
   const [course] = await openCourses(db, academy, student.id, todayIn(academy.timeZone, now), now, courseId);
   if (!course) throw new NotFoundError();
-  return { academy: academySummary(academy), course, student: studentSummary(student, user), emailVerified: user.emailVerifiedAt !== null };
+  const payOnline = await isSafepayConnected(db, academy.id);
+  return {
+    academy: academySummary(academy), course, student: studentSummary(student, user), emailVerified: user.emailVerifiedAt !== null,
+    payOnline, autopayText: payOnline ? describeAutopay(course.plan, academy.currency) : null,
+  };
 }
 
 /** A student corrects their own name, WhatsApp number and date of birth. */

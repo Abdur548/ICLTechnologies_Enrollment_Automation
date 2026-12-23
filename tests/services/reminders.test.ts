@@ -107,7 +107,7 @@ describe("dueReminderJobs", () => {
     expect(first[0].data).toMatchObject({ studentName: "Zara Ahmed", academyName: "Bright Tutors" });
     expect(String(first[0].data.dashboardUrl)).toMatch(/\/me$/);
     expect((await nudges(at("2027-01-15T09:05:00Z"))).map((j) => j.key)).toEqual([`signup:${userId}:nudge5d`]);
-    await enrollStudent(db, actor, s.course.id, { name: "Zara Ahmed", dateOfBirth: "2000-04-01", phone: "07912 345678" }, { ip: "127.0.0.1", paymentMode: "manual" }, NOW);
+    await enrollStudent(db, actor, s.course.id, { name: "Zara Ahmed", dateOfBirth: "2000-04-01", phone: "07912 345678" }, { ip: "127.0.0.1", autopayText: null }, NOW);
     expect(await keys(db, at("2027-01-15T09:05:00Z"), s.academy.id)).toEqual([]);
   });
   test("the owner's weekly summary goes out on Monday morning", async () => {

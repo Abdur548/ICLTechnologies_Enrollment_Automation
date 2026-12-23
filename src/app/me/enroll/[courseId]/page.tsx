@@ -4,17 +4,21 @@ import { StudentHeader } from "@/components/StudentHeader";
 import { getDb } from "@/db/client";
 import { describePlan, formatDate, formatMoney } from "@/domain/format";
 import { orNotFound, requireActor } from "@/lib/actor";
-import { demoPaymentsEnabled } from "@/services/enrollment";
+
 import { getCourseForEnrollment } from "@/services/student-view";
 import { EnrollForm } from "./EnrollForm";
 
 export default async function EnrollPage({ params }: { params: Promise<{ courseId: string }> }) {
   const actor = await requireActor("student");
   const { courseId } = await params;
-  const { academy, course, student, emailVerified } = await orNotFound(getCourseForEnrollment(getDb(), actor, courseId));
+  const { academy, course, student, emailVerified, payOnline, autopayText } = await orNotFound(getCourseForEnrollment(getDb(), actor, courseId));
   const money = (minor: number) => formatMoney(minor, academy.currency);
   const first = money(course.plan[0].amountMinor);
-  const demo = demoPaymentsEnabled();
+  const next = autopayText
+    ? "Next, Safepay takes your card on its own page. You'll sign in to Safepay or create a free account there, and your bank may ask you to confirm."
+    : payOnline
+      ? `Next, you'll pay ${first} by card on Safepay's page.`
+      : `${academy.name} will tell you how to pay ${first}, then confirm your place once it's paid.`;
   return (
     <>
       <StudentHeader academyName={academy.name} />
@@ -43,8 +47,9 @@ export default async function EnrollPage({ params }: { params: Promise<{ courseI
             defaults={{ name: student.name, dateOfBirth: student.dateOfBirth ?? "", phone: student.phone ?? "" }}
             academyName={academy.name}
             termsUrl={academy.termsUrl}
-            submitLabel={demo ? `Pay ${first} and enroll (demo — no card needed)` : "Confirm enrollment"}
-            note={demo ? null : `${academy.name} will tell you how to pay ${first}, then confirm your place once it's paid.`}
+            autopayText={autopayText}
+            submitLabel={payOnline ? "Continue to payment" : "Confirm enrollment"}
+            note={next}
           />
         )}
       </main>

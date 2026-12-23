@@ -3,22 +3,19 @@ import { DateTime } from "luxon";
 import type { Db } from "@/db/client";
 import { isUniqueViolation } from "@/db/errors";
 import { academies, consents, courses, enrollments, instalments, students, users } from "@/db/schema";
+import { describeAutopay } from "@/domain/format";
 import { generateInstalments } from "@/domain/instalments";
 import { channelsFor } from "@/domain/messages";
 import { normalizePhone, todayIn, type Country } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
 import { ForbiddenError, NotFoundError, ValidationError } from "./errors";
 import { enqueue } from "./outbox";
-import { recordInstalmentPayment } from "./payments";
 import { studentRecipients } from "./recipients";
+import { isSafepayConnected } from "./safepay/accounts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-/** The "Demo payment — no card needed" button: only with DEMO_PAYMENTS=1, and never in production. */
-export function demoPaymentsEnabled(): boolean {
-  return process.env.DEMO_PAYMENTS === "1" && process.env.NODE_ENV !== "production";
-}
 
 const alreadyEnrolled = () => new ValidationError("already_enrolled", "You're already enrolled in this course");
 const badBirthday = () => new ValidationError("invalid_date_of_birth", "Enter your date of birth");
@@ -41,21 +38,23 @@ export function cleanDetails(
 }
 
 /**
- * A signed-in student enrolls themselves in one of their academy's open courses: their details are
- * saved, the enrollment, their agreement and the instalments are created, and then either
- * - "manual": the student is asked to pay and the owner marks the first payment as paid, or
- * - "demo": the first instalment is paid at once, as a successful card payment would be (local only).
+ * A signed-in student reserves a place in one of their academy's open courses: their details are
+ * saved, and the enrollment, their agreement and the instalments are created. They are enrolled once
+ * the first payment is made:
+ * - online (`payOnline`), when the academy has connected Safepay. With more than one instalment the
+ *   student must have agreed to the later ones being charged automatically: `autopayText` is the
+ *   sentence they saw, and it is kept with their agreement.
+ * - otherwise the student is asked to pay the academy, and the owner marks the payment as paid.
  */
 export async function enrollStudent(
   db: Db,
   actor: Actor,
   courseId: string,
   details: { name: string; dateOfBirth: string; phone: string },
-  ctx: { ip: string; paymentMode: "demo" | "manual" },
+  ctx: { ip: string; autopayText: string | null },
   now: Date = new Date(),
-): Promise<{ enrollmentId: string; enrolled: boolean; courseName: string; academyName: string }> {
+): Promise<{ enrollmentId: string; payOnline: boolean; courseName: string; academyName: string }> {
   if (actor.role !== "student" || !actor.studentId || !actor.academyId) throw new ForbiddenError();
-  if (ctx.paymentMode === "demo" && !demoPaymentsEnabled()) throw new ForbiddenError("Demo payments are switched off");
   const [account] = await db.select({ emailVerifiedAt: users.emailVerifiedAt }).from(users).where(eq(users.id, actor.userId));
   if (!account?.emailVerifiedAt) throw new ValidationError("email_unverified", "Confirm your email first");
 
@@ -72,8 +71,13 @@ export async function enrollStudent(
   const { name, phone, dateOfBirth } = cleanDetails(details, academy, today);
   if (!dateOfBirth) throw badBirthday();
   const plan = generateInstalments(course.paymentPlan, course.priceMinor, today);
+  const payOnline = await isSafepayConnected(db, academy.id);
+  const autopayText = payOnline ? describeAutopay(plan, academy.currency) : null;
+  if (payOnline && ctx.autopayText !== autopayText) {
+    if (ctx.autopayText === null) throw new ValidationError("autopay_consent", "Tick the box to agree to automatic payments");
+    throw new ValidationError("price_changed", "The price has just changed. Check the new amounts and agree again.");
+  }
   const studentId = actor.studentId;
-  const names = { courseName: course.name, academyName: academy.name };
 
   try {
     return await db.transaction(async (tx) => {
@@ -102,29 +106,25 @@ export async function enrollStudent(
         .returning({ id: enrollments.id });
       await tx.insert(consents).values({
         academyId: academy.id, enrollmentId: enrollment.id, agreedByName: name, agreedByRole: "student",
-        termsUrl: academy.termsUrl, agreedAt: now, ip: ctx.ip,
+        termsUrl: academy.termsUrl, agreedAt: now, ip: ctx.ip, autopayText, autopayAgreedAt: autopayText ? now : null,
       });
       await tx.insert(instalments).values(plan.map((p) => ({ ...p, academyId: academy.id, enrollmentId: enrollment.id, status: "due" as const })));
 
-      if (ctx.paymentMode === "demo") {
-        const { enrolledNow } = await recordInstalmentPayment(
-          tx, "payment_service", { enrollmentId: enrollment.id, number: 1, externalRef: `demo:${enrollment.id}:1` }, now,
-        );
-        return { enrollmentId: enrollment.id, enrolled: enrolledNow, ...names };
+      if (!payOnline) {
+        await enqueue(tx, {
+          key: `enr:${enrollment.id}:payment_request`,
+          kind: "payment_request",
+          academyId: academy.id,
+          sendAt: now.toISOString(),
+          to: await studentRecipients(tx, studentId),
+          channels: channelsFor("payment_request", academy),
+          data: {
+            studentName: name, courseName: course.name, amountMinor: plan[0].amountMinor, currency: academy.currency,
+            dueDate: plan[0].dueDate, instalmentCount: plan.length, paymentUrl: null,
+          },
+        });
       }
-      await enqueue(tx, {
-        key: `enr:${enrollment.id}:payment_request`,
-        kind: "payment_request",
-        academyId: academy.id,
-        sendAt: now.toISOString(),
-        to: await studentRecipients(tx, studentId),
-        channels: channelsFor("payment_request", academy),
-        data: {
-          studentName: name, courseName: course.name, amountMinor: plan[0].amountMinor, currency: academy.currency,
-          dueDate: plan[0].dueDate, instalmentCount: plan.length, paymentUrl: null,
-        },
-      });
-      return { enrollmentId: enrollment.id, enrolled: false, ...names };
+      return { enrollmentId: enrollment.id, payOnline, courseName: course.name, academyName: academy.name };
     });
   } catch (e) {
     if (isUniqueViolation(e, "enrollments_student_course_active")) throw alreadyEnrolled();

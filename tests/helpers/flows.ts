@@ -4,6 +4,7 @@ import { users } from "@/db/schema";
 import type { Actor } from "@/domain/permissions";
 import { getActor, signUpStudent } from "@/services/auth";
 import { enrollStudent } from "@/services/enrollment";
+import { getCourseForEnrollment } from "@/services/student-view";
 import type { Seed } from "./fixtures";
 
 export const tokenOf = (formUrl: string) => formUrl.split("/f/")[1];
@@ -24,15 +25,16 @@ export async function signedUpStudent(
   return { actor, userId: actor.userId, studentId: actor.studentId! };
 }
 
-/** An adult student who signed up and enrolled in s.course (or opts.courseId) without a card: confirmed, nothing paid. */
+/** An adult student who signed up and enrolled in s.course (or opts.courseId), agreeing to what the page asks: confirmed, nothing paid. */
 export async function confirmedEnrollment(
   db: Db, s: Seed, now: Date, opts: { courseId?: string; studentName?: string; studentEmail?: string } = {},
 ): Promise<{ enrollmentId: string; actor: Actor }> {
   const name = opts.studentName ?? "Ali Khan";
   const { actor } = await signedUpStudent(db, s, now, { name, email: opts.studentEmail });
+  const courseId = opts.courseId ?? s.course.id;
+  const { autopayText } = await getCourseForEnrollment(db, actor, courseId, now);
   const { enrollmentId } = await enrollStudent(
-    db, actor, opts.courseId ?? s.course.id, { name, dateOfBirth: "2000-04-01", phone: "+44 7912 345678" },
-    { ip: "127.0.0.1", paymentMode: "manual" }, now,
+    db, actor, courseId, { name, dateOfBirth: "2000-04-01", phone: "+44 7912 345678" }, { ip: "127.0.0.1", autopayText }, now,
   );
   return { enrollmentId, actor };
 }

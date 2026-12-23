@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy, type Seed } from "../helpers/fixtures";
 import { signedUpStudent } from "../helpers/flows";
+import { safepayAcademy } from "../helpers/safepay";
 import { getCourseForEnrollment, getStudentDashboard, updateMyDetails } from "@/services/student-view";
 import { enrollStudent } from "@/services/enrollment";
 import { recordInstalmentPayment, setPaused } from "@/services/payments";
@@ -13,8 +14,7 @@ import type { Db } from "@/db/client";
 
 const NOW = new Date("2027-01-10T10:00:00Z"); // Sunday
 const details = { name: "Zara Ahmed", dateOfBirth: "2000-04-01", phone: "07912 345678" };
-const demo = { ip: "127.0.0.1", paymentMode: "demo" as const };
-const manual = { ip: "127.0.0.1", paymentMode: "manual" as const };
+const manual = { ip: "127.0.0.1", autopayText: null };
 const threeMonthly = [
   { number: 1, amountMinor: 10000, dueDate: "2027-01-10" },
   { number: 2, amountMinor: 10000, dueDate: "2027-02-10" },
@@ -38,9 +38,13 @@ async function tuesThursClasses(db: Db, s: Seed) {
   }
 }
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
+/** Enrolled in s.course, with the first instalment marked as paid by the owner. */
+async function enrolledStudent(db: Db, s: Seed) {
+  const { actor } = await signedUpStudent(db, s, NOW);
+  const { enrollmentId } = await enrollStudent(db, actor, s.course.id, details, manual, NOW);
+  await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, NOW);
+  return { actor, enrollmentId };
+}
 
 describe("getStudentDashboard", () => {
   test("a new student sees the courses they can join, and that their email needs confirming", async () => {
@@ -63,14 +67,12 @@ describe("getStudentDashboard", () => {
   });
 
   test("once enrolled, the student sees their classes, due dates and payments", async () => {
-    vi.stubEnv("DEMO_PAYMENTS", "1");
     const db = await createTestDb();
     const s = await seedAcademy(db);
     await tuesThursClasses(db, s);
     await addAssignment(db, s.teacher, s.course.id, { title: "Sheet 1", dueAt: new Date("2027-01-15T17:00:00Z") });
     await addAssignment(db, s.teacher, s.course.id, { title: "Mock exam", dueAt: new Date("2027-02-20T17:00:00Z") });
-    const { actor } = await signedUpStudent(db, s, NOW);
-    const { enrollmentId } = await enrollStudent(db, actor, s.course.id, details, demo, NOW);
+    const { actor, enrollmentId } = await enrolledStudent(db, s);
     const d = await getStudentDashboard(db, actor, NOW);
     expect(d.openCourses).toEqual([]);
     expect(d.nextClass).toEqual({ courseName: "GCSE Maths", startsAt: new Date("2027-01-12T19:00:00Z"), durationMinutes: 60, joinUrl: "https://meet/x" });
@@ -86,12 +88,10 @@ describe("getStudentDashboard", () => {
   });
 
   test("a paused student sees their classes without join links", async () => {
-    vi.stubEnv("DEMO_PAYMENTS", "1");
     const db = await createTestDb();
     const s = await seedAcademy(db);
     await tuesThursClasses(db, s);
-    const { actor } = await signedUpStudent(db, s, NOW);
-    const { enrollmentId } = await enrollStudent(db, actor, s.course.id, details, demo, NOW);
+    const { actor, enrollmentId } = await enrolledStudent(db, s);
     await setPaused(db, s.owner, enrollmentId, true);
     const d = await getStudentDashboard(db, actor, NOW);
     expect(d.enrollments[0].paused).toBe(true);
@@ -157,6 +157,7 @@ describe("getCourseForEnrollment", () => {
     expect(found.course).toMatchObject({ courseId: s.course.id, name: "GCSE Maths", plan: threeMonthly, full: false });
     expect(found.academy).toMatchObject({ name: "Bright Tutors", currency: "GBP" });
     expect(found).toMatchObject({ emailVerified: true, student: { name: "Zara Ahmed", phone: "+447912345678" } });
+    expect(found).toMatchObject({ payOnline: false, autopayText: null });
 
     const [elsewhere] = await db
       .insert(courses)
@@ -167,6 +168,18 @@ describe("getCourseForEnrollment", () => {
     await expect(getCourseForEnrollment(db, s.owner, s.course.id, NOW)).rejects.toThrow(ForbiddenError);
     await enrollStudent(db, actor, s.course.id, details, manual, NOW);
     await expect(getCourseForEnrollment(db, actor, s.course.id, NOW)).rejects.toThrow(NotFoundError);
+  });
+
+  test("where Safepay is connected, says what the student agrees to, or nothing for a course paid in one go", async () => {
+    const db = await createTestDb();
+    const { s } = await safepayAcademy(db, NOW);
+    const { actor } = await signedUpStudent(db, s, NOW);
+    const rs100 = "Rs\u00a0100.00";
+    expect(await getCourseForEnrollment(db, actor, s.course.id, NOW)).toMatchObject({
+      payOnline: true, autopayText: `${rs100} now, then ${rs100} charged automatically on the same date each month, 2 times, through Safepay.`,
+    });
+    await db.update(courses).set({ paymentPlan: { kind: "equal", count: 1 } }).where(eq(courses.id, s.course.id));
+    expect(await getCourseForEnrollment(db, actor, s.course.id, NOW)).toMatchObject({ payOnline: true, autopayText: null });
   });
 });
 
