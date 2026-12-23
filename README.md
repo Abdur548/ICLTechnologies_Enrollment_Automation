@@ -36,7 +36,7 @@ npm run dev
 | `N8N_API_KEY` | Secret n8n sends in the `x-icl-key` header |
 | `PAYMENTS_API_KEY` | Secret the payment service sends in the `x-icl-key` header |
 | `DB_POOL_MAX` | Optional, database connections (default 10) |
-| `SECRETS_KEY` | Encrypts the academies' Safepay keys: 32 random bytes in base64. Without it, card payments are off. **Back it up and never change it.** If it is lost, every academy has to enter its Safepay keys again |
+| `SECRETS_KEY` | Encrypts the academies' Safepay keys: 32 random bytes in base64. Without it, card payments are off. **Back it up and never change it.** If it is lost, every academy has to enter its Safepay keys and shared secret again |
 | `SAFEPAY_ENV` | `sandbox` (Safepay's test cards only) or `production` (real money). Unset, it means `sandbox` in development, and on a live site it switches card payments off |
 | `SAFEPAY_TEST_INTERVAL_MINUTES` | Optional, sandbox only: charge later instalments this many minutes apart instead of monthly |
 | `SAFEPAY_URL` | Automated tests only: send Safepay's calls to a stand-in. Ignored on a live site |
@@ -52,9 +52,9 @@ For academies in Pakistan that charge in rupees. Each academy uses its own Safep
 3. The owner signs in, opens **Settings**, and enters the public key and secret key (in Safepay's dashboard, under Developers).
 4. In Safepay, under Developers > Endpoints, they add the address that Settings shows, `<APP_URL>/api/safepay/webhook`, with version 2.0.0 and every payment and subscription event. The shared secret, under Details beside it, also goes into Settings. The live site needs it; the sandbox doesn't.
 
-From then on, students go to Safepay's page as they enroll. The first payment enrolls them, and Safepay charges the later instalments by itself, a month apart. The app learns of each payment in three ways: it asks Safepay when a student comes back or opens their dashboard, it hears from Safepay's notifications, and it asks again at every `GET /api/n8n/reminders`. **Keep polling that address even when there is nothing to send: it is also what notices payments.**
+From then on, students go to Safepay's page as they enroll. The first payment enrolls them, and Safepay charges the later instalments by itself, a month apart. When the first instalment differs from the rest, as a deposit does, the student pays it on one page and approves the automatic payments on a second. The app learns of each payment in three ways: it asks Safepay when a student comes back or opens their dashboard, it hears from Safepay's notifications, and it asks again at every `GET /api/n8n/reminders`. **Keep polling that address even when there is nothing to send: it is also what notices payments.**
 
-Refunds and disputes are handled in Safepay's dashboard. While automatic payments are running, the app won't switch the academy off, disconnect Safepay or move to another Safepay account: nobody would notice what students are charged.
+Refunds and disputes are handled in Safepay's dashboard. While automatic payments are running, the app won't switch the academy off, disconnect Safepay or move to another Safepay account: nobody would notice what students are charged. There is one way around that, for an account that is gone. If Safepay no longer accepts the keys, Settings asks the owner for new ones, or to confirm that nothing in the old account will charge a student again. Those students then pay the rest one instalment at a time.
 
 ## Try it locally
 
@@ -100,7 +100,7 @@ The end-to-end test uses your installed Chrome. Set `PW_CHANNEL=msedge` to use E
 All n8n routes need the header `x-icl-key: <N8N_API_KEY>`.
 
 - `GET /api/n8n/outbox?after=<id>&limit=<1-500>` → `{ jobs: [{ id, job }] }`. Messages caused by events: payment requests, payments received or failed, welcome messages, owner notices, and account links (confirm email, set password, reset password). Keep the last `id` you processed and pass it as `after`. A job becomes readable about 10 seconds after it is created, so a message never slips behind your cursor.
-- `GET /api/n8n/reminders` → `{ jobs: [job] }`. Reminders due in the last 6 hours that have not been recorded as sent: classes, due dates, instalments, automatic charges (3 days before), nudges to students who haven't finished paying by card (1 and 3 days later) or who signed up but haven't enrolled (2 and 5 days later), the owner's Monday summary. Poll every 15 minutes. **This call also asks Safepay about payments**, which can take a while: give it 60 seconds to answer.
+- `GET /api/n8n/reminders` → `{ jobs: [job] }`. Reminders due in the last 6 hours that have not been recorded as sent: classes, due dates, instalments, automatic charges (3 days before), the payment request to students who left without paying by card (an hour later), nudges to those who still haven't finished (1 and 3 days later) or who signed up but haven't enrolled (2 and 5 days later), the owner's Monday summary. Poll every 15 minutes. **This call also asks Safepay about payments**, which can take a while: give it 60 seconds to answer.
 - `POST /api/n8n/sent` with `{ key, channel: "email" | "whatsapp", status: "sent" | "failed" }` → `204`. Report every delivery, so a reminder is not sent twice.
 
 A job looks like this:
@@ -139,4 +139,4 @@ The kinds that came with card payments, and what is in their `data`. Amounts are
 
 `POST /api/payments/confirmed` with the header `x-icl-key: <PAYMENTS_API_KEY>` and the body `{ enrollmentId, instalmentNumber, externalRef }` → `200 { alreadyPaid, enrolledNow }`.
 
-For academies that don't take cards through Safepay. It is safe to repeat: a paid instalment or a repeated `externalRef` changes nothing. Paying instalment 1 enrolls the student. An unknown enrollment gives `404`, a bad body `400`, and an instalment the student is paying through Safepay `409`. Without Safepay, `payment_request` and the instalment reminders carry `paymentUrl: null` until the payment service supplies links. That is the next integration step, to be agreed with the payment service's owner.
+For academies that don't take cards through Safepay. It is safe to repeat: a paid instalment or a repeated `externalRef` changes nothing. Paying instalment 1 enrolls the student. An unknown enrollment gives `404`, a bad body `400`, and an instalment that Safepay's automatic payments cover, or that the student is approving them for right now, `409`. Without Safepay, `payment_request` and the instalment reminders carry `paymentUrl: null` until the payment service supplies links. That is the next integration step, to be agreed with the payment service's owner.

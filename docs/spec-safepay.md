@@ -30,11 +30,11 @@ A student of a Pakistani academy enrolls from their account, pays by card on Saf
    - **When it differs** (a deposit, or a rounding difference), the student pays instalment 1 on Safepay's payment page, then goes straight on to approve automatic payments for the rest, which start on instalment 2's due date. [Our call]
    - A course with a single instalment is a single payment.
    - Safepay asks every student to sign in to, or create, a free Safepay account before approving automatic payments. That is Safepay's rule, not ours. [Our call to accept]
-4. **Confirmation.** The student is enrolled only when Safepay's own API confirms the first payment. Arriving back on our page never counts by itself. The return page says "Confirming your payment…" and checks again until it knows. [Our call]
+4. **Confirmation.** The student is enrolled only when Safepay's own API confirms the first payment. Arriving back on our page never counts by itself. The return page says "Confirming your payment…" and checks again until it knows. While a bank takes longer over the first automatic charge, the dashboard says so too, and nothing asks the student to pay again. [Our call]
 5. **Later instalments** are charged by Safepay on the subscription's schedule: monthly from the first payment, matching the rule that the schedule starts from the first payment. [Decided] The app learns of each charge by asking Safepay regularly and, on the live site, from Safepay's signed notifications. Each successful charge marks the next instalment paid.
 6. **Notice before each automatic charge:** 3 days before, "Safepay will charge Rs Y to your card on 12 March." This replaces the "please pay" reminder for those instalments. [Our call]
 7. **If an automatic charge fails,** Safepay retries on its own schedule. The student is told to check their card, and the owner sees "Automatic payment failed". If Safepay gives up, the app stops relying on the subscription: the remaining instalments switch to "Pay now" links (one-off Safepay payments), and the existing overdue reminders and the owner's 7-day alert run as today. [Our call]
-8. **If the student leaves Safepay's page unfinished,** their place stays "Awaiting payment" and their dashboard offers "Finish payment setup". [Our call]
+8. **If the student leaves Safepay's page unfinished,** their place stays "Awaiting payment" and their dashboard offers "Finish payment setup". [Our call] If the card for the first automatic charge was declined and they leave it at that, the app closes the approval at Safepay after two hours. Otherwise Safepay would try the card again the next day, unannounced. [Our call]
 
 ## 4. What the owner can do
 
@@ -42,6 +42,8 @@ A student of a Pakistani academy enrolls from their account, pays by card on Saf
 - **Stop automatic payments** for one student, for example if they leave. This cancels the subscription at Safepay; the remaining instalments then wait for "Pay now" links or "Mark as paid". [Our call]
 - **Mark as paid or waive** works only on instalments that automatic payments don't cover, so cash and an automatic charge can never both happen. To take cash for a covered instalment, stop automatic payments first. [Our call]
 - Refunds and disputes are handled in the academy's Safepay dashboard. [Our call]
+- **Leave Safepay** (disconnect, or move to another Safepay account) once no automatic payments are running. If Safepay no longer accepts the keys, the app can't stop payments there or see whether they have stopped. Settings then asks for new keys, or for the owner's word that the old account won't charge anybody again. After that those students pay one instalment at a time. While the keys still work, the owner's word isn't asked for, and isn't enough. [Our call]
+- **Pause or resume a student's payments in Safepay's dashboard:** a pause shows as "Automatic payments paused in Safepay", and the instalments stay covered because the pause can end at any time. If somebody resumes payments that were stopped here, the app stops them again. It keeps looking for a week. [Our call]
 
 ## 5. Rules that must always hold
 
