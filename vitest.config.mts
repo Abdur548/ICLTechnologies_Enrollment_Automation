@@ -9,6 +9,7 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     environment: "node",
+    setupFiles: ["tests/setup.ts"],
     // Each worker starts in-memory Postgres instances; under load the first test in a file can be slow.
     testTimeout: 90000,
     maxWorkers: 4,

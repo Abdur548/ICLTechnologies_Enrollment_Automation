@@ -1,0 +1,236 @@
+import { z } from "zod";
+import { safepayHosts, testIntervalMinutes, type SafepayEnv } from "./config";
+
+/**
+ * The only code that talks to Safepay. Safepay's API is the one source of truth about money: what
+ * a student's browser or a notification says is never enough.
+ */
+
+export type SafepayPayment = { ref: string; publicKey: string; state: string; amountMinor: number; currency: string };
+export type SafepaySubscription = { id: string; planId: string; status: string; createdAt: Date; nextChargeAt: Date | null };
+export type SafepayCharge = { ref: string; status: string; amountMinor: number; currency: string; at: Date; failure: string | null };
+export type SafepayApi = ReturnType<typeof safepayApi>;
+
+const ANSWER_WITHIN_MS = 8_000;
+const PAGE_SIZE = 100;
+const MAX_PAGES = 20;
+
+/** Says which call failed and how, never what was sent: the keys must not reach a log or a page. */
+export class SafepayError extends Error {
+  constructor(
+    method: string,
+    path: string,
+    /** Null when Safepay didn't answer. */
+    public readonly status: number | null,
+    problem = status === null ? "no answer" : `answered ${status}`,
+  ) {
+    super(`Safepay ${method} ${path}: ${problem}`);
+    this.name = "SafepayError";
+  }
+  get keysRejected(): boolean {
+    return this.status === 401 || this.status === 403;
+  }
+}
+
+/** Safepay sends amounts and counts as numbers in some answers and as text in others. */
+const whole = z.union([z.number().int(), z.string().regex(/^\d+$/).transform(Number)]);
+const moment = z.string().transform((text, ctx) => {
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) ctx.addIssue({ code: "custom", message: "not a date" });
+  return date;
+});
+const maybeMoment = moment.nullish();
+
+const paymentAnswer = z.object({
+  data: z.object({
+    tracker: z.object({
+      token: z.string(),
+      client: z.string(),
+      state: z.string(),
+      purchase_totals: z.object({ quote_amount: z.object({ amount: whole, currency: z.string() }) }),
+    }),
+  }),
+});
+const planAnswer = z.object({
+  data: z.object({ plan: z.object({ amount: whole, currency: z.string(), number_of_billing_cycles: whole }) }),
+});
+const subscription = z
+  .object({ token: z.string(), plan_id: z.string(), status: z.string(), created_at: moment, trial_end_date: maybeMoment, current_period_end_date: maybeMoment })
+  .transform((s): SafepaySubscription => ({
+    id: s.token,
+    planId: s.plan_id,
+    status: s.status,
+    createdAt: s.created_at,
+    nextChargeAt: (s.status === "TRAILING" || s.status === "TRIALING" ? s.trial_end_date : s.current_period_end_date) ?? null,
+  }));
+const charge = z
+  .object({
+    token: z.string(), status: z.string(), amount: whole, currency: z.string(), charged: maybeMoment, charge_at: moment, failures: z.array(z.unknown()).nullish(),
+  })
+  .transform((c): SafepayCharge => ({
+    ref: c.token, status: c.status, amountMinor: c.amount, currency: c.currency, at: c.charged ?? c.charge_at, failure: reasonOf(c.failures),
+  }));
+
+/** Safepay doesn't document what a failure holds, so take the first text that says why. */
+function reasonOf(failures: unknown[] | null | undefined): string | null {
+  const last = failures?.at(-1);
+  if (typeof last === "string") return last || null;
+  if (!last || typeof last !== "object") return null;
+  for (const key of ["message", "error_message", "reason", "code"]) {
+    const value = (last as Record<string, unknown>)[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/** Safepay accepts only plain letters, digits and single spaces in a plan's name, and shows it to the student. */
+const planName = (name: string) => name.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^A-Za-z0-9]+/g, " ").trim();
+
+function read<T>(answer: z.ZodType<T>, value: unknown, method: string, path: string): T {
+  const parsed = answer.safeParse(value);
+  if (parsed.success) return parsed.data;
+  throw new SafepayError(method, path, 200, `answer without ${parsed.error.issues.map((i) => i.path.join(".") || "JSON").join(", ")}`);
+}
+
+export function safepayApi(keys: { publicKey: string; secretKey: string }, env: SafepayEnv) {
+  const hosts = safepayHosts(env);
+
+  async function call<T>(answer: z.ZodType<T>, method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
+    const shown = path.split("?")[0];
+    let status: number | null = null;
+    let text: string;
+    try {
+      const res = await fetch(hosts.api + path, {
+        method,
+        headers: { "content-type": "application/json", "X-SFPY-MERCHANT-SECRET": keys.secretKey },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: "no-store",
+        signal: AbortSignal.timeout(ANSWER_WITHIN_MS),
+      });
+      text = await res.text();
+      status = res.status;
+    } catch {
+      throw new SafepayError(method, shown, null);
+    }
+    if (status < 200 || status > 299) throw new SafepayError(method, shown, status);
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // Not JSON: null fails the check below, unless this call needs nothing from the answer.
+    }
+    return read(answer, json, method, shown);
+  }
+
+  /**
+   * The results of a search that belong to one plan or subscription. Safepay documents neither how
+   * pages are numbered nor every filter, so this asks for pages until it has seen as many different
+   * results as Safepay counts, and picks out the ones we want itself.
+   */
+  async function searchFor<T>(kind: "subscriptions" | "transactions", field: "plan_id" | "subscription_id", id: string, item: z.ZodType<T>): Promise<T[]> {
+    const path = `/client/${kind}/v1/search`;
+    const answer = z.object({ data: z.object({ results: z.array(z.object({ token: z.string() }).loose()), count: whole }) });
+    const page = z.object({ data: z.record(z.string(), z.unknown()) }).transform(({ data }) => ({ data: { results: data[kind] ?? [], count: data.count } })).pipe(answer);
+    const seen = new Map<string, Record<string, unknown>>();
+    for (let n = 0; n <= MAX_PAGES; n++) {
+      const { data } = await call(page, "GET", `${path}?${field}s=${encodeURIComponent(id)}&limit=${PAGE_SIZE}${n ? `&page=${n}` : ""}`);
+      for (const one of data.results) seen.set(one.token, one);
+      if (data.results.length === 0 || seen.size >= data.count) break;
+    }
+    return read(z.array(item), [...seen.values()].filter((one) => one[field] === id), "GET", path);
+  }
+
+  const planPath = (id: string) => `/client/plans/v1/${encodeURIComponent(id)}/`;
+  const subscriptionPath = (id: string) => `/client/subscriptions/v1/${encodeURIComponent(id)}`;
+  const anything = z.unknown();
+  const toPayment = ({ data: { tracker: t } }: z.infer<typeof paymentAnswer>): SafepayPayment => ({
+    ref: t.token, publicKey: t.client, state: t.state, amountMinor: t.purchase_totals.quote_amount.amount, currency: t.purchase_totals.quote_amount.currency,
+  });
+
+  async function archivePlan(planId: string): Promise<void> {
+    try {
+      await call(anything, "DELETE", planPath(planId));
+    } catch (e) {
+      if (!(e instanceof SafepayError) || e.status !== 404) throw e; // already gone
+    }
+  }
+
+  async function getSubscription(id: string): Promise<SafepaySubscription> {
+    return (await call(z.object({ data: z.object({ subscription }) }), "GET", subscriptionPath(id))).data.subscription;
+  }
+
+  return {
+    /** Lets a student into Safepay's pages. It lasts about an hour, and so do the pages. */
+    async token(): Promise<string> {
+      return (await call(z.object({ data: z.string().min(1) }), "POST", "/client/passport/v1/token", {})).data;
+    },
+
+    async createPayment(input: { amountMinor: number; orderId: string }): Promise<SafepayPayment> {
+      return toPayment(await call(paymentAnswer, "POST", "/order/payments/v3/", {
+        merchant_api_key: keys.publicKey, intent: "CYBERSOURCE", mode: "payment", currency: "PKR", amount: input.amountMinor,
+        metadata: { source: "hosted", order_id: input.orderId }, include_fees: false,
+      }));
+    },
+
+    async getPayment(ref: string): Promise<SafepayPayment> {
+      return toPayment(await call(paymentAnswer, "GET", `/order/payments/v3/${encodeURIComponent(ref)}/status`));
+    },
+
+    /** One student's automatic payments: this amount, this many times, a month apart, then never again. */
+    async createPlan(input: { name: string; product: string; amountMinor: number; cycles: number; trialDays: number }): Promise<string> {
+      const minutes = testIntervalMinutes();
+      const { data } = await call(z.object({ data: z.object({ plan_id: z.string().min(1) }) }), "POST", "/client/plans/v1/", {
+        name: planName(input.name), product: input.product, amount: String(input.amountMinor), currency: "PKR", type: "RECURRING",
+        interval: minutes ? "MINUTE_TEST_INTERVAL" : "MONTH", interval_count: minutes ?? 1,
+        number_of_billing_cycles: input.cycles, trial_period_days: minutes ? 0 : input.trialDays, active: true,
+      });
+      // To Safepay, 0 cycles means "charge forever". Never use a plan that isn't exactly what we asked for.
+      const { plan } = (await call(planAnswer, "GET", planPath(data.plan_id))).data;
+      if (plan.amount !== input.amountMinor || plan.currency !== "PKR" || plan.number_of_billing_cycles !== input.cycles) {
+        await archivePlan(data.plan_id);
+        throw new SafepayError("POST", "/client/plans/v1/", 200, "made a different plan from the one we asked for");
+      }
+      return data.plan_id;
+    },
+
+    /** Stops new approvals of a plan. Subscriptions it already has go on. */
+    archivePlan,
+
+    async subscriptionsOf(planId: string): Promise<SafepaySubscription[]> {
+      return searchFor("subscriptions", "plan_id", planId, subscription);
+    },
+
+    getSubscription,
+
+    /** No more charges. Safepay won't cancel a subscription whose charge has failed, so that one is paused with its charges voided. */
+    async stopSubscription(id: string): Promise<SafepaySubscription> {
+      try {
+        await call(anything, "POST", `${subscriptionPath(id)}/cancel`, {});
+      } catch (e) {
+        if (!(e instanceof SafepayError) || e.status !== 406) throw e;
+        await call(anything, "PUT", subscriptionPath(id), { pause_collection: { payment_collection_behavior: "MARK_VOID" } });
+      }
+      return getSubscription(id);
+    },
+
+    /** Every automatic charge of a subscription, oldest first. */
+    async chargesOf(subscriptionId: string): Promise<SafepayCharge[]> {
+      const charges = await searchFor("transactions", "subscription_id", subscriptionId, charge);
+      return charges.sort((a, b) => a.at.getTime() - b.at.getTime());
+    },
+
+    /** Safepay's page for one payment. */
+    paymentUrl(input: { ref: string; token: string; returnUrl: string; cancelUrl: string }): string {
+      return `${hosts.checkout}/embedded/?${new URLSearchParams({
+        environment: env, tbt: input.token, tracker: input.ref, source: "hosted", redirect_url: input.returnUrl, cancel_url: input.cancelUrl,
+      })}`;
+    },
+
+    /** Safepay's page for approving automatic payments. */
+    approvalUrl(input: { planId: string; reference: string; token: string; returnUrl: string; cancelUrl: string }): string {
+      return `${hosts.checkout}/checkout/auth/login?${new URLSearchParams({
+        plan_id: input.planId, auth_token: input.token, env, redirect_url: input.returnUrl, cancel_url: input.cancelUrl, reference: input.reference,
+      })}`;
+    },
+  };
+}

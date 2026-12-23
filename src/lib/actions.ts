@@ -4,6 +4,7 @@ import { InvalidPlanError } from "@/domain/instalments";
 import { InvalidTransitionError } from "@/domain/lifecycle";
 import { InvalidRecurrenceError } from "@/domain/recurrence";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/services/errors";
+import { SafepayError } from "@/services/safepay/client";
 
 /** Words a person can act on, for the errors services raise on purpose. Anything else is a bug and is rethrown. */
 export function messageFor(e: unknown): string | null {
@@ -12,6 +13,11 @@ export function messageFor(e: unknown): string | null {
   if (e instanceof InvalidTransitionError) return "That step has already been done.";
   if (e instanceof NotFoundError) return "Not found.";
   if (e instanceof ForbiddenError) return "You are not allowed to do that.";
+  if (e instanceof SafepayError) {
+    return e.keysRejected
+      ? "Card payments aren't working for this academy right now. Please tell them."
+      : "Safepay isn't answering right now. Try again in a few minutes.";
+  }
   if (e instanceof Error && /unique|duplicate/i.test(e.message)) return "That already exists.";
   return null;
 }
