@@ -113,6 +113,16 @@ describe("getStudentDashboard", () => {
     });
   });
 
+  test("while the bank is still working on the first automatic payment, it says so and there is nothing to press", async () => {
+    const db = await createTestDb();
+    const { fake, actor, enrollmentId } = await safepayEnrollment(db, NOW);
+    fake.approve(new URL((await startCheckout(db, actor, enrollmentId, NOW)).url).searchParams.get("plan_id")!, "QUEUED");
+    await checkPayments(db, enrollmentId, NOW);
+    expect((await getStudentDashboard(db, actor, NOW)).enrollments[0].payment).toEqual({
+      step: null, autopay: { text: "Confirming payment…", tone: "", next: null },
+    });
+  });
+
   test("without card payments there is nothing to press: the academy confirms each payment", async () => {
     const db = await createTestDb();
     const s = await seedAcademy(db);

@@ -219,6 +219,7 @@ describe("leaving Safepay", () => {
       await running();
       const before = await savedAccount();
       fake.revoke(before!.publicKey);
+      vi.spyOn(console, "error").mockImplementation(() => {});
       expect(await stopAutopay(db, s.owner, enrollmentId, LATER)).toEqual({ stopped: false });
       expect(await failure(leave({}))).toBe("account_lost");
       expect(await savedAccount()).toEqual(before);
@@ -241,6 +242,13 @@ describe("leaving Safepay", () => {
       expect(await failure(disconnectSafepay(db, s.owner, LATER, said))).toBe("autopays_running");
       expect(await db.select().from(autopays)).toMatchObject([{ status: "active" }]);
     });
+  });
+
+  test("an owner with nothing running can leave even when this site's own key is lost", async () => {
+    await enrolledWith();
+    vi.stubEnv("SECRETS_KEY", Buffer.alloc(32, 9).toString("base64"));
+    await disconnect(LATER);
+    expect(await savedAccount()).toBeUndefined();
   });
 
   test("switching an academy back on is never held up", async () => {

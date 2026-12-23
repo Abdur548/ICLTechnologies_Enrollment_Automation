@@ -193,9 +193,9 @@ export async function stopTakingPayments(db: Db, academyId: string, now: Date): 
  * work, their word isn't needed, and isn't taken.
  */
 async function ownerLeaves(db: Db, academyId: string, { cancelledThere = false }: Said, now: Date): Promise<void> {
-  const account = await safepayAccountOf(db, academyId);
-  const students = account ? await stillCharged(db, academyId) : 0;
-  if (account && students > 0 && (await account.api.token().then(() => false, (e: unknown) => e instanceof SafepayError && e.keysRejected))) {
+  const students = await stillCharged(db, academyId);
+  const account = students > 0 ? await safepayAccountOf(db, academyId) : null;
+  if (await account?.api.token().then(() => false, (e: unknown) => e instanceof SafepayError && e.keysRejected)) {
     if (!cancelledThere) {
       throw new ValidationError("account_lost",
         `Automatic payments are still running for ${students} of your students, and we can't stop them: Safepay no longer accepts the keys we have. Enter new keys from the same Safepay account. If that account is closed, tick the box below and try again.`);

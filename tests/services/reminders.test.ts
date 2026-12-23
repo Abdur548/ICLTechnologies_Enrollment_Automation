@@ -192,6 +192,28 @@ describe("paying by card", () => {
     expect(await keysAt("2027-01-17T04:05:00Z")).toEqual([`owner_overdue:${await instalment(1)}`]);
   });
 
+  test("nobody is asked to pay while their bank is still working on it, only once it has said no", async () => {
+    await enrolledWith();
+    const charge = fake.charge(fake.approve((await atSafepay()).get("plan_id")!, null), "QUEUED");
+    await checkPayments(db, enrollmentId, NOW);
+    expect(await keysAt("2027-01-10T11:05:00Z")).toEqual([]);
+    expect(await keysAt("2027-01-11T04:05:00Z")).toEqual([]);
+    fake.setCharge(charge, "RETRY");
+    await checkPayments(db, enrollmentId, at("2027-01-10T11:00:00Z"));
+    expect(await keysAt("2027-01-10T11:05:00Z")).toEqual([`enr:${enrollmentId}:payment_request`]);
+  });
+
+  test("nor reminded of a late instalment they have just approved", async () => {
+    await enrolledWith(DEPOSIT);
+    fake.pay((await atSafepay()).get("tracker")!);
+    await checkPayments(db, enrollmentId, NOW);
+    const day = at("2027-02-11T03:00:00Z"); // instalment 2 was due yesterday
+    fake.now = () => day;
+    fake.approve((await atSafepay(day)).get("plan_id")!, "QUEUED");
+    await checkPayments(db, enrollmentId, day);
+    expect(await keysAt("2027-02-11T04:05:00Z")).toEqual([]);
+  });
+
   test("nobody who has paid is asked again", async () => {
     await enrolledWith();
     await approve();

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { autopays, safepayPayments } from "@/db/schema";
-import { nextPaymentStep, onItsWay, phaseOf, trialDaysUntil, type PaymentStep } from "@/domain/autopay";
+import { isConfirming, nextPaymentStep, onItsWay, phaseOf, trialDaysUntil, type PaymentStep } from "@/domain/autopay";
 import { firstPaymentMade, type EnrollmentState } from "@/domain/lifecycle";
 import { todayIn } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
@@ -35,6 +35,8 @@ export type PaymentView = {
   state: EnrollmentState;
   instalmentCount: number;
   step: PaymentStep | null;
+  /** Safepay is still taking the first of the automatic payments they approved. */
+  confirming: boolean;
   /** Automatic payments are on, and nothing is wrong with them. */
   autopayOn: boolean;
   /** The student was sent to Safepay in the last day and hasn't finished, as far as we know. */
@@ -61,6 +63,7 @@ export async function getPaymentView(db: Db, actor: Actor, enrollmentId: string,
     state: p.enrollment.state,
     instalmentCount: p.plan.length,
     step: nextPaymentStep(p.plan, p.agreed, p.autopays),
+    confirming: p.autopays.some(isConfirming),
     autopayOn: p.autopays.some((x) => x.status === "active"),
     attemptOpen: p.payments.some((x) => x.status === "open" && recent(x.openedAt))
       || p.autopays.some((x) => x.status === "awaiting_approval" && recent(x.openedAt)),

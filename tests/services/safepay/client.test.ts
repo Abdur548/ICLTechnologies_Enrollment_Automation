@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { messageFor } from "@/lib/actions";
 import { safepayApi, SafepayError, type SafepayApi } from "@/services/safepay/client";
@@ -105,6 +106,11 @@ describe("subscriptions", () => {
     expect((await api.stopSubscription(gaveUp)).status).toBe("PAUSED");
     expect(fake.subscription(gaveUp)).toEqual({ status: "PAUSED", voided: true });
   });
+  test("an entry for nothing, such as the start of a trial, isn't a charge", async () => {
+    const entry = { token: "txn_0", status: "COMPLETE", amount: "0", currency: "PKR", charge_at: NOW.toISOString(), subscription_id: "sub_1", failures: [] };
+    vi.stubGlobal("fetch", async () => Response.json({ data: { transactions: [entry], count: 1 } }));
+    expect(await api.chargesOf("sub_1")).toEqual([]);
+  });
   test("its charges, oldest first, with why one failed", async () => {
     const id = await plan();
     const sub = fake.approve(id);
@@ -130,8 +136,37 @@ describe("when Safepay refuses or can't be reached", () => {
       expect(shown).not.toContain(wrong);
       expect(shown).not.toContain(keys.secretKey);
     }
-    expect(messageFor(rejected)).toBe("Card payments aren't working for this academy right now. Please tell them.");
-    expect(messageFor(silent)).toBe("Safepay isn't answering right now. Try again in a few minutes.");
+  });
+  test.each([
+    [{ error: "amount: must be at least 10000" }, " (amount: must be at least 10000)"],
+    [{ data: null, status: { errors: ["metadata.source is required", "intent is required"], message: "fail" } }, " (metadata.source is required; intent is required)"],
+    [{ error: "x".repeat(500) }, ` (${"x".repeat(200)})`],
+    [{ error: { code: 7 } }, ""],
+    ["<html>Bad Request</html>", ""],
+  ])("a refusal keeps Safepay's own reason: %j", async (said, reason) => {
+    vi.stubGlobal("fetch", async () => new Response(typeof said === "string" ? said : JSON.stringify(said), { status: 400 }));
+    expect((await errorOf(api.token())).message).toBe(`Safepay POST /client/passport/v1/token: answered 400${reason}`);
+  });
+  test("but never a key that Safepay repeats in it", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ error: `no client ${keys.publicKey} with ${keys.secretKey}` }, { status: 401 }));
+    expect((await errorOf(api.token())).message).toBe("Safepay POST /client/passport/v1/token: answered 401 (no client … with …)");
+  });
+  test.each([
+    [401, "Card payments aren't working at this academy right now, because Safepay no longer accepts its keys. The owner can enter them again in Settings."],
+    [400, "Safepay didn't accept that, and trying again won't help. The academy can ask ICL to look into it."],
+    [503, "Safepay isn't answering right now. Try again in a few minutes."],
+    [null, "Safepay isn't answering right now. Try again in a few minutes."],
+  ])("what a person reads after %s, with the reason in the log", (status, words) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const e = new SafepayError("POST", "/client/plans/v1/", status);
+    expect(messageFor(e)).toBe(words);
+    expect(log).toHaveBeenCalledWith(e);
+    log.mockRestore();
+  });
+  test("more results than it can go through is an error, not 'nothing found'", async () => {
+    const others = () => Array.from({ length: 100 }, () => ({ token: `sub_${randomUUID()}`, plan_id: "plan_other" }));
+    vi.stubGlobal("fetch", async () => Response.json({ data: { subscriptions: others(), count: "100000" } }));
+    expect((await errorOf(api.subscriptionsOf("plan_1"))).message).toBe("Safepay GET /client/subscriptions/v1/search: more than 2000 results");
   });
   test("an answer without the fields we need is an error, not a guess", async () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: { tracker: { token: "track_1" } } })));

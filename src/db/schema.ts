@@ -190,7 +190,7 @@ export const autopays = pgTable(
     trialDays: integer("trial_days").notNull(),
     status: text("status").$type<AutopayStatus>().notNull(),
     endReason: text("end_reason").$type<AutopayEnd>(),
-    /** The subscription's status in Safepay's own words. */
+    /** The subscription's status in Safepay's own words. While we wait for an approval: null, unless its first charge is on its way. */
     safepayStatus: text("safepay_status"),
     lastFailure: text("last_failure"),
     nextChargeOn: day("next_charge_on"),

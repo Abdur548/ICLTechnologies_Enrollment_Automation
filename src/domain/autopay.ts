@@ -7,7 +7,7 @@ import { DateTime } from "luxon";
 export type AutopayStatus = "awaiting_approval" | "active" | "failing" | "stopping" | "ended";
 export type AutopayEnd = "completed" | "stopped" | "failed" | "abandoned";
 export type PlanLine = { number: number; amountMinor: number; dueDate: string; status: "due" | "paid" | "waived" };
-export type AutopayRange = { firstNumber: number; count: number; status: AutopayStatus; endReason: AutopayEnd | null };
+export type AutopayRange = { firstNumber: number; count: number; status: AutopayStatus; endReason: AutopayEnd | null; safepayStatus: string | null };
 export type PaymentStep =
   | { kind: "pay"; number: number; amountMinor: number }
   | { kind: "approve"; firstNumber: number; count: number; amountMinor: number; firstDueDate: string };
@@ -15,9 +15,12 @@ export type Phase = "starting" | "running" | "failing" | "failed" | "paused" | "
 
 const MAY_STILL_CHARGE: AutopayStatus[] = ["active", "failing", "stopping"];
 
+/** Safepay is taking the first payment right now. An approval that is still waiting has a Safepay status only then. */
+export const isConfirming = (a: { status: AutopayStatus; safepayStatus: string | null }) => a.status === "awaiting_approval" && a.safepayStatus !== null;
+
 /** Due instalments Safepay may still charge by itself, so nobody may pay them another way. */
 export function coveredNumbers(plan: PlanLine[], autopays: AutopayRange[]): number[] {
-  const ranges = autopays.filter((a) => MAY_STILL_CHARGE.includes(a.status));
+  const ranges = autopays.filter((a) => MAY_STILL_CHARGE.includes(a.status) || isConfirming(a));
   return plan
     .filter((p) => p.status === "due" && ranges.some((a) => p.number >= a.firstNumber && p.number < a.firstNumber + a.count))
     .map((p) => p.number);
@@ -91,10 +94,10 @@ const DAY_MS = DAILY * 60_000;
  * happened to the autopay since.
  */
 export function minutesBetweenChecks(
-  a: { status: AutopayStatus; nextChargeOn: string | null; openedAt: Date; endedAt: Date | null }, now: Date, today: string,
+  a: { status: AutopayStatus; safepayStatus: string | null; nextChargeOn: string | null; openedAt: Date; endedAt: Date | null }, now: Date, today: string,
 ): number | null {
   const daysSince = (date: Date) => (now.getTime() - date.getTime()) / DAY_MS;
-  if (a.status === "failing" || a.status === "stopping") return 0;
+  if (a.status === "failing" || a.status === "stopping" || isConfirming(a)) return 0;
   if (a.status === "active") {
     const tomorrow = DateTime.fromISO(today, { zone: "UTC" }).plus({ days: 1 }).toISODate()!;
     return a.nextChargeOn === null || a.nextChargeOn <= tomorrow ? 0 : DAILY;
@@ -128,6 +131,7 @@ export function autopayLine(
 
 /** How an autopay reads to the student and the owner. Null when there is nothing to say about it. */
 export function autopayLabel(a: Shown): { text: string; tone: Tone } | null {
+  if (isConfirming(a)) return { text: "Confirming payment…", tone: "" };
   if (a.status === "active") return { text: "Automatic payments on", tone: "ok" };
   if (a.status === "failing") {
     return a.safepayStatus === "PAUSED"

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy } from "../helpers/fixtures";
 import { confirmedEnrollment, signedUpStudent } from "../helpers/flows";
@@ -119,7 +119,9 @@ describe("card payments, as the owner sees them", () => {
   test("a stop that Safepay hasn't confirmed needs attention", async () => {
     const { db, s, fake, enrollmentId, row } = await paying();
     fake.fault = "unreachable";
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await stopAutopay(db, s.owner, enrollmentId, NOW)).toEqual({ stopped: false });
+    log.mockRestore();
     expect(await row()).toMatchObject({ needsAttention: true, autopay: { text: "Stopping automatic payments", canStop: false } });
   });
 

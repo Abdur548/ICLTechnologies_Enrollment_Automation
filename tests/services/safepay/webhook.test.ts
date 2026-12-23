@@ -339,6 +339,16 @@ describe("with an academy that has connected Safepay", () => {
       expect((await statuses(other.enrollmentId))[0]).toBe("paid");
     });
 
+    test("with Safepay slow, it waits no longer than twice its time, so the reminders still go out", async () => {
+      await enrolledWith(DEPOSIT);
+      await openPayment();
+      await whileStuck(async (passes) => {
+        const checked = run(after(NOW, 1));
+        await passes(40_000);
+        expect(await checked).toEqual({ checked: 0, failed: 0 });
+      });
+    });
+
     test("whoever has waited longest goes first, and nothing new starts once the time is up", async () => {
       await enrolledWith(DEPOSIT);
       const first = await openPayment();

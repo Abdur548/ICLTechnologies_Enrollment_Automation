@@ -207,8 +207,11 @@ describe("the owner stops automatic payments", () => {
   test("with Safepay down it keeps trying, and the instalments stay covered until it is sure", async () => {
     await enrolledWith();
     const sub = await running();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
     fake.fault = "unreachable";
     expect(await stopAutopay(db, s.owner, enrollmentId, FEB)).toEqual({ stopped: false });
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ name: "SafepayError" }));
+    log.mockRestore();
     expect((await autopay()).status).toBe("stopping");
     expect(await failure(byHand(2, FEB))).toBe("autopay_covers");
     fake.fault = "none";

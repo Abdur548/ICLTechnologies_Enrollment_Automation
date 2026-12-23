@@ -8,7 +8,7 @@ import type { Actor } from "@/domain/permissions";
 import { lockEnrollment, recordInstalmentPayment } from "../payments";
 import { waitAtMost } from "../wait";
 import { openedWith, safepayAccountOf, siteEnv, type SafepayAccount } from "./accounts";
-import type { SafepayCharge, SafepayPayment, SafepaySubscription } from "./client";
+import { SafepayError, type SafepayCharge, type SafepayPayment, type SafepaySubscription } from "./client";
 import { loadPayments, type EnrollmentPayments } from "./load";
 import { reportingRejectedKeys, tellAutopayFailed, tellOwnersOfProblem, tellPaymentReceived } from "./notices";
 
@@ -83,7 +83,8 @@ const AT_ONCE = 5;
 /**
  * The regular check: ask Safepay about everybody whose payments may have changed, whoever has
  * waited longest first. Nothing new starts once `budgetMs` has passed; the rest wait for the next
- * run. One check that fails doesn't stop the others.
+ * run. One check that fails doesn't stop the others, and what is still under way after twice that
+ * time goes on without us.
  */
 export async function checkDuePayments(db: Db, now: Date, budgetMs = 20_000): Promise<{ checked: number; failed: number }> {
   const startedAt = performance.now();
@@ -95,8 +96,8 @@ export async function checkDuePayments(db: Db, now: Date, budgetMs = 20_000): Pr
       done[(await tryToCheck(db, waiting.shift()!, now)) ? "checked" : "failed"] += 1;
     }
   }
-  await Promise.all(Array.from({ length: AT_ONCE }, checkOneAfterAnother));
-  return done;
+  await waitAtMost(2 * budgetMs, Promise.all(Array.from({ length: AT_ONCE }, checkOneAfterAnother)));
+  return { ...done };
 }
 
 /**
@@ -193,6 +194,15 @@ async function askSafepay(account: SafepayAccount, p: EnrollmentPayments, now: D
   const payments = p.payments.filter((x) => openedWith(account, x) && x.autopayId === null && (x.status === "open" || x.ref === include));
   const approvals = p.autopays.filter((x) => openedWith(account, x) && (x.status !== "ended" || within(x.endedAt, 7) || x.id === include));
 
+  /** One that Safepay still doesn't know after a day can't be paid any more. */
+  async function paymentOf(x: Payment): Promise<SafepayPayment> {
+    try {
+      return await api.getPayment(x.ref);
+    } catch (e) {
+      if (!(e instanceof SafepayError && e.status === 404) || within(x.openedAt, 1)) throw e;
+      return { ref: x.ref, publicKey: account.publicKey, state: "TRACKER_EXPIRED", amountMinor: x.amountMinor, currency: "PKR" };
+    }
+  }
   async function approvalsOf(a: Autopay): Promise<Approval[]> {
     // The page they approve on stays open for a while, so for a day look for a second approval too.
     const known = a.subscriptionId !== null && !within(a.openedAt, 1) && a.id !== include;
@@ -201,7 +211,7 @@ async function askSafepay(account: SafepayAccount, p: EnrollmentPayments, now: D
     return Promise.all(found.map(async (s) => ({ ...s, charges: await api.chargesOf(s.id) })));
   }
   const [paymentAnswers, approvalAnswers] = await Promise.all([
-    Promise.all(payments.map((x) => api.getPayment(x.ref))),
+    Promise.all(payments.map(paymentOf)),
     Promise.all(approvals.map(async (x) => [x.id, await approvalsOf(x)] as const)),
   ]);
   return { payments: new Map(paymentAnswers.map((x) => [x.ref, x])), approvals: new Map(approvalAnswers) };
@@ -233,17 +243,18 @@ async function recordPayment({ tx, p, now, found: { outcome } }: Look, payment: 
  */
 async function recordApprovals(current: Look, autopay: Autopay, approvals: Approval[]): Promise<boolean> {
   const { tx, p, now } = current;
+  const newerCheck = p.enrollment.safepayCheckedAt !== null && p.enrollment.safepayCheckedAt > now;
   const kept = autopay.endReason === "abandoned"
     ? undefined
-    : approvals.find((a) => (autopay.subscriptionId ? a.id === autopay.subscriptionId : wentThrough(a)));
+    : approvals.find((a) => (autopay.subscriptionId ? a.id === autopay.subscriptionId : wentThrough(a, now)));
   if (!kept && autopay.status === "awaiting_approval") {
-    stillStarting(current, autopay, approvals);
+    const safepayStatus = stillStarting(current, autopay, approvals);
+    if (safepayStatus !== autopay.safepayStatus && !newerCheck) await tx.update(autopays).set({ safepayStatus }).where(eq(autopays.id, autopay.id));
     return false;
   }
   if (kept) {
     if (!autopay.subscriptionId) await tx.update(autopays).set({ subscriptionId: kept.id }).where(eq(autopays.id, autopay.id));
     await recordCharges(current, autopay, kept);
-    const newerCheck = p.enrollment.safepayCheckedAt !== null && p.enrollment.safepayCheckedAt > now;
     if (autopay.status !== "ended") {
       if (!newerCheck) await follow(current, autopay, kept);
     } else if (!hasStopped(kept)) {
@@ -254,24 +265,29 @@ async function recordApprovals(current: Look, autopay: Autopay, approvals: Appro
   return kept !== undefined;
 }
 
-/** An approval counts once it is under way. A first charge can also show up before Safepay updates the approval itself. */
-const wentThrough = (a: Approval) =>
-  ["running", "failing", "failed", "paused"].includes(phaseOf(a.status)) || charged(a).length > 0;
+/** An approval counts once it is under way. Safepay may be early or late to say so, so its first charge has the last word. */
+const wentThrough = (a: Approval, now: Date) =>
+  charged(a).length > 0 || ["failing", "failed", "paused"].includes(phaseOf(a.status)) || (phaseOf(a.status) === "running" && !beingCharged(a, now));
 const charged = (a: Approval) => a.charges.filter((c) => c.status === "COMPLETE");
 const failed = (a: Approval) => a.charges.filter((c) => c.status === "RETRY" || c.status === "FAILED");
 const beingCharged = (a: Approval, now: Date) => a.charges.some((c) => onItsWay(c, now));
 const hasStopped = (a: Approval) => ["over", "paused"].includes(phaseOf(a.status));
 
-/** Approvals Safepay has, but no first charge that worked. The latest one is what the student last tried. */
-function stillStarting({ now, found }: Look, autopay: Autopay, approvals: Approval[]): void {
+/**
+ * Approvals Safepay has, but no first charge that worked. The latest one is what the student last
+ * tried. The answer is the status of one whose first charge is on its way, if there is one.
+ */
+function stillStarting({ now, found }: Look, autopay: Autopay, approvals: Approval[]): string | null {
   const { outcome } = found;
-  const starting = approvals.filter((a) => phaseOf(a.status) === "starting");
+  const starting = approvals.filter((a) => phaseOf(a.status) !== "over");
+  const taking = starting.find((a) => beingCharged(a, now));
   outcome.pending = true;
-  if (starting.some((a) => beingCharged(a, now))) outcome.processing = true;
+  if (taking) outcome.processing = true;
   else if (approvals.length > 0 && failed(approvals.at(-1)!).length > 0) outcome.declined = true;
   outcome.unstarted.push(...starting.filter((a) => !beingCharged(a, now)).map((a) => a.id));
   // Left alone, Safepay would try a declined first charge again the next day, when nobody expects it.
   if (now.getTime() - autopay.openedAt.getTime() > PAGE_CLOSED_MS) found.stop.push(...outcome.unstarted);
+  return taking?.status ?? null;
 }
 
 /** The nth charge pays the nth instalment of the range. If somebody paid that one by hand meanwhile, the charge is extra. */
@@ -338,7 +354,6 @@ async function follow({ tx, p, now, found, tried }: Look, autopay: Autopay, kept
   } else if (beingCharged(kept, now)) {
     // Safepay may already name next month's date, so leave the dates alone until this charge has settled.
     await save({ status: "active", nextChargeOn: null, lastFailure: null });
-    if (charged(kept).length === 0) found.outcome.pending = found.outcome.processing = true;
   } else {
     // Safepay's period ends a second before the next charge, so look at the date a minute later.
     const nextChargeOn = kept.nextChargeAt && todayIn(p.academy.timeZone, new Date(kept.nextChargeAt.getTime() + MINUTE_MS));

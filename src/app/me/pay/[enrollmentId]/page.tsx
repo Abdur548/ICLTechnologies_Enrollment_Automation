@@ -13,7 +13,7 @@ export default async function PayPage({ params, searchParams }: { params: Promis
   const actor = await requireActor("student");
   const [{ enrollmentId }, sp] = await Promise.all([params, searchParams]);
   const view = await orNotFound(getPaymentView(getDb(), actor, enrollmentId));
-  const { step, courseName, instalmentCount } = view;
+  const { step, confirming, courseName, instalmentCount } = view;
   return (
     <>
       <StudentHeader academyName={view.academyName} />
@@ -21,7 +21,7 @@ export default async function PayPage({ params, searchParams }: { params: Promis
         <p><Link href="/me">Back to your dashboard</Link></p>
         {step?.kind === "approve" && <h1>Set up your payments for {courseName}</h1>}
         {step?.kind === "pay" && <h1>{instalmentCount === 1 ? `Pay for ${courseName}` : `Pay instalment ${step.number} of ${instalmentCount} for ${courseName}`}</h1>}
-        {!step && <h1>Payments for {courseName}</h1>}
+        {!step && <h1>{confirming ? "Confirming your payment…" : `Payments for ${courseName}`}</h1>}
         <Notice error={sp.error} />
         <section className="card">
           {step?.kind === "approve" && <ApproveForm view={view} step={step} />}
@@ -31,7 +31,13 @@ export default async function PayPage({ params, searchParams }: { params: Promis
               <SubmitButton>Pay {formatMoney(step.amountMinor, view.currency)}</SubmitButton>
             </form>
           )}
-          {!step && <p>There&apos;s nothing to pay right now.</p>}
+          {!step && (
+            <p>
+              {confirming
+                ? `Safepay is still taking your payment for ${courseName}. Your dashboard updates as soon as it's through.`
+                : "There's nothing to pay right now."}
+            </p>
+          )}
         </section>
       </main>
     </>

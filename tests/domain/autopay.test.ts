@@ -8,7 +8,7 @@ const DUE = ["2027-01-10", "2027-02-10", "2027-03-10", "2027-04-10"];
 const lines = (...amounts: number[]): PlanLine[] => amounts.map((amountMinor, i) => ({ number: i + 1, amountMinor, dueDate: DUE[i], status: "due" }));
 const settled = (plan: PlanLine[], changes: Record<number, "paid" | "waived">): PlanLine[] =>
   plan.map((p) => ({ ...p, status: changes[p.number] ?? p.status }));
-const range = (over: Partial<AutopayRange> = {}): AutopayRange => ({ firstNumber: 1, count: 3, status: "active", endReason: null, ...over });
+const range = (over: Partial<AutopayRange> = {}): AutopayRange => ({ firstNumber: 1, count: 3, status: "active", endReason: null, safepayStatus: null, ...over });
 
 describe("which instalments automatic payments cover", () => {
   test("what is still due inside a range that is on, failing or being stopped", () => {
@@ -16,6 +16,12 @@ describe("which instalments automatic payments cover", () => {
     for (const status of ["active", "failing", "stopping"] as const) expect(coveredNumbers(plan, [range({ status })])).toEqual([2, 3]);
     for (const status of ["awaiting_approval", "ended"] as const) expect(coveredNumbers(plan, [range({ status })])).toEqual([]);
     expect(coveredNumbers(lines(5001, 8333, 8333), [range({ firstNumber: 2, count: 1 })])).toEqual([2]);
+  });
+  test("and in one whose first charge is on its way, so there is nothing else to do about it", () => {
+    const plan = lines(10000, 10000, 10000);
+    const confirming = range({ status: "awaiting_approval", safepayStatus: "INCOMPLETE" });
+    expect(coveredNumbers(plan, [confirming])).toEqual([1, 2, 3]);
+    expect(nextPaymentStep(plan, true, [confirming])).toBeNull();
   });
 });
 
@@ -82,7 +88,7 @@ describe("how often to ask Safepay again, in minutes (0: every run)", () => {
   const now = new Date("2027-01-10T10:00:00Z");
   const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
   const every = (over: Partial<Parameters<typeof minutesBetweenChecks>[0]>) =>
-    minutesBetweenChecks({ status: "active", nextChargeOn: "2027-02-10", openedAt: ago(500), endedAt: null, ...over }, now, "2027-01-10");
+    minutesBetweenChecks({ status: "active", safepayStatus: null, nextChargeOn: "2027-02-10", openedAt: ago(500), endedAt: null, ...over }, now, "2027-01-10");
   test("anything going wrong: every run", () => {
     expect(every({ status: "failing" })).toBe(0);
     expect(every({ status: "stopping" })).toBe(0);
@@ -91,6 +97,9 @@ describe("how often to ask Safepay again, in minutes (0: every run)", () => {
     expect(every({ status: "awaiting_approval", openedAt: ago(23) })).toBe(0);
     expect(every({ status: "awaiting_approval", openedAt: ago(25) })).toBe(1440);
     expect(every({ status: "awaiting_approval", openedAt: ago(24 * 7 + 1) })).toBeNull();
+  });
+  test("the first charge on its way: every run, however long the bank takes", () => {
+    expect(every({ status: "awaiting_approval", safepayStatus: "INCOMPLETE", openedAt: ago(25) })).toBe(0);
   });
   test("running: every run around a charge, otherwise daily", () => {
     expect(every({ nextChargeOn: "2027-01-11" })).toBe(0);
@@ -130,6 +139,7 @@ describe("how it reads on a page", () => {
     ["ended", "completed", "ENDED", { text: "All automatic payments made", tone: "ok" }],
     ["ended", "abandoned", null, null],
     ["awaiting_approval", null, null, null],
+    ["awaiting_approval", null, "INCOMPLETE", { text: "Confirming payment…", tone: "" }],
   ] as const)("%s, %s, %s", (status, endReason, safepayStatus, label) => {
     expect(autopayLabel({ status, endReason, safepayStatus })).toEqual(label);
   });
@@ -172,7 +182,7 @@ describe("an enrollment's automatic payments in one line", () => {
   });
   test("the latest that came to something, and nothing at all before that", () => {
     const abandoned = one({ status: "ended", endReason: "abandoned" });
-    const waiting = one({ status: "awaiting_approval", nextChargeOn: null });
+    const waiting = one({ status: "awaiting_approval", safepayStatus: null, nextChargeOn: null });
     expect(autopayLine([abandoned, one()])?.text).toBe("Automatic payments on");
     expect(autopayLine([one({ status: "ended", endReason: "stopped" }), abandoned])?.text).toBe("Automatic payments stopped");
     expect(autopayLine([abandoned, waiting])).toBeNull();

@@ -20,8 +20,9 @@ export default async function AfterPaymentPage({ params }: { params: Promise<{ e
   const db = getDb();
   await orNotFound(getPaymentView(db, actor, enrollmentId)); // only their own
   const check = await waitAtMost(10_000, checkPayments(db, enrollmentId)).catch((e: unknown) => {
-    if (e instanceof SafepayError) return null;
-    throw e;
+    if (!(e instanceof SafepayError)) throw e;
+    console.error(e);
+    return null;
   });
   const view = await getPaymentView(db, actor, enrollmentId);
   const outcome = afterSafepay({

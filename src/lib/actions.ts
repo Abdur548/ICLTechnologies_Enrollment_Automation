@@ -14,8 +14,12 @@ export function messageFor(e: unknown): string | null {
   if (e instanceof NotFoundError) return "Not found.";
   if (e instanceof ForbiddenError) return "You are not allowed to do that.";
   if (e instanceof SafepayError) {
-    return e.keysRejected
-      ? "Card payments aren't working for this academy right now. Please tell them."
+    console.error(e); // these words don't say what went wrong, so leave that where we can find it
+    if (e.keysRejected) {
+      return "Card payments aren't working at this academy right now, because Safepay no longer accepts its keys. The owner can enter them again in Settings.";
+    }
+    return e.refused
+      ? "Safepay didn't accept that, and trying again won't help. The academy can ask ICL to look into it."
       : "Safepay isn't answering right now. Try again in a few minutes.";
   }
   if (e instanceof Error && /unique|duplicate/i.test(e.message)) return "That already exists.";

@@ -48,6 +48,9 @@ const moment = z.string().transform((text, ctx) => {
 });
 const maybeMoment = moment.nullish();
 
+/** Its two ways of saying why it refused. */
+const refusal = z.object({ error: z.string().nullish().catch(null), status: z.object({ errors: z.array(z.string()) }).nullish().catch(null) });
+
 const paymentAnswer = z.object({
   data: z.object({
     tracker: z.object({
@@ -105,8 +108,23 @@ function read<T>(answer: z.ZodType<T>, value: unknown, method: string, path: str
   throw new SafepayError(method, path, 200, `answer without ${parsed.error.issues.map((i) => i.path.join(".") || "JSON").join(", ")}`);
 }
 
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 export function safepayApi(keys: { publicKey: string; secretKey: string }, env: SafepayEnv) {
   const hosts = safepayHosts(env);
+
+  /** Why Safepay refused, in its own words, for our log. Never with a key in it, should Safepay repeat one. */
+  function reasonIn(text: string): string {
+    const said = refusal.safeParse(parsed(text)).data;
+    const reason = (said?.error ?? said?.status?.errors.join("; ") ?? "").replaceAll(keys.secretKey, "…").replaceAll(keys.publicKey, "…");
+    return reason && ` (${reason.slice(0, 200)})`;
+  }
 
   async function call<T>(answer: z.ZodType<T>, method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
     const shown = path.split("?")[0];
@@ -125,20 +143,16 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
     } catch {
       throw new SafepayError(method, shown, null);
     }
-    if (status < 200 || status > 299) throw new SafepayError(method, shown, status);
-    let json: unknown = null;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      // Not JSON: null fails the check below, unless this call needs nothing from the answer.
-    }
-    return read(answer, json, method, shown);
+    if (status < 200 || status > 299) throw new SafepayError(method, shown, status, `answered ${status}${reasonIn(text)}`);
+    // Not JSON: null fails the check, unless this call needs nothing from the answer.
+    return read(answer, parsed(text), method, shown);
   }
 
   /**
    * The results of a search that belong to one plan or subscription. Safepay documents neither how
    * pages are numbered nor every filter, so this asks for pages until it has seen as many different
-   * results as Safepay counts, and picks out the ones we want itself.
+   * results as Safepay counts, and picks out the ones we want itself. Giving up before that is an
+   * error: "nothing found" would mean that the student hasn't paid.
    */
   async function searchFor<T>(kind: "subscriptions" | "transactions", field: "plan_id" | "subscription_id", id: string, item: z.ZodType<T>): Promise<T[]> {
     const path = `/client/${kind}/v1/search`;
@@ -148,9 +162,11 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
     for (let n = 0; n <= MAX_PAGES; n++) {
       const { data } = await call(page, "GET", `${path}?${field}s=${encodeURIComponent(id)}&limit=${PAGE_SIZE}${n ? `&page=${n}` : ""}`);
       for (const one of data.results) seen.set(one.token, one);
-      if (data.results.length === 0 || seen.size >= data.count) break;
+      if (data.results.length === 0 || seen.size >= data.count) {
+        return read(z.array(item), [...seen.values()].filter((one) => one[field] === id), "GET", path);
+      }
     }
-    return read(z.array(item), [...seen.values()].filter((one) => one[field] === id), "GET", path);
+    throw new SafepayError("GET", path, 200, `more than ${MAX_PAGES * PAGE_SIZE} results`);
   }
 
   const planPath = (id: string) => `/client/plans/v1/${encodeURIComponent(id)}/`;
@@ -247,10 +263,10 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
       return getSubscription(id);
     },
 
-    /** Every automatic charge of a subscription, oldest first. Safepay lists refunds beside them, and those aren't charges. */
+    /** Every automatic charge of a subscription, oldest first. Safepay lists refunds beside them, and those aren't charges, nor is an entry for nothing. */
     async chargesOf(subscriptionId: string): Promise<SafepayCharge[]> {
       const found = await searchFor("transactions", "subscription_id", subscriptionId, charge);
-      return found.filter((c) => !c.refund).map(({ refund: _, ...c }) => c).sort((a, b) => a.at.getTime() - b.at.getTime());
+      return found.filter((c) => !c.refund && c.amountMinor > 0).map(({ refund: _, ...c }) => c).sort((a, b) => a.at.getTime() - b.at.getTime());
     },
 
     /** Safepay's page for one payment. */

@@ -25,6 +25,7 @@ export async function stopAutopay(db: Db, actor: Actor, enrollmentId: string, no
   });
   await checkPayments(db, enrollment.id, now).catch((e: unknown) => {
     if (!(e instanceof SafepayError)) throw e;
+    console.error(e);
   });
   const [unconfirmed] = await db.select({ id: autopays.id }).from(autopays).where(and(theirs, eq(autopays.status, "stopping")));
   return { stopped: !unconfirmed };

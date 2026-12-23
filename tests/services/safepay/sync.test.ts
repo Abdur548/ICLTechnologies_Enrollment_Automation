@@ -196,6 +196,37 @@ describe("the first charge", () => {
     fake.setSubscription(sub, { status: "ACTIVE", nextChargeAt: FEB });
     expect(await check()).toMatchObject({ pending: true, declined: false, processing: true });
     expect(await failure(press())).toBe("payment_processing");
+    expect(await getPaymentView(db, actor, enrollmentId, NOW)).toMatchObject({ confirming: true, step: null });
+  });
+
+  test("while it is on its way the pages say so instead of asking again; once it is declined the student can pay", async () => {
+    await enrolledWith();
+    const sub = await approve(null);
+    const view = async () => {
+      await check();
+      const { confirming, step } = await getPaymentView(db, actor, enrollmentId, NOW);
+      return { confirming, step: step?.kind ?? null };
+    };
+    expect(await view()).toEqual({ confirming: false, step: "approve" }); // Safepay hasn't tried the card yet
+    const charge = fake.charge(sub, "QUEUED");
+    expect(await view()).toEqual({ confirming: true, step: null });
+    fake.setCharge(charge, "RETRY");
+    expect(await view()).toEqual({ confirming: false, step: "approve" });
+  });
+
+  test("an older answer that arrives late doesn't say it is on its way again", async () => {
+    await enrolledWith();
+    const sub = await approve(null);
+    const charge = fake.charge(sub, "RETRY");
+    const before = { token: charge, status: "QUEUED", charge_at: NOW.toISOString(), amount: "10000", currency: "PKR", subscription_id: sub, failures: [] };
+    fake.intercept = async (_, path) => {
+      if (!path.includes("transactions")) return;
+      fake.intercept = null;
+      await check(later(1000));
+      return Response.json({ data: { transactions: [before], count: 1 } });
+    };
+    expect(await check()).toMatchObject({ processing: true });
+    expect(await getPaymentView(db, actor, enrollmentId, NOW)).toMatchObject({ confirming: false, step: { kind: "approve" } });
   });
 
   test("still not settled after a day: it no longer holds anybody up", async () => {
@@ -283,6 +314,16 @@ describe("one payment", () => {
     await check(later(26 * HOUR), left);
     expect((await enrollment()).state).toBe("enrolled");
     expect((await plan())[0]).toMatchObject({ status: "paid", externalRef: left });
+  });
+
+  test("one Safepay doesn't know any more is given up after a day, so that they can pay again", async () => {
+    await enrolledWith(DEPOSIT);
+    const lost = await openPayment();
+    fake.intercept = async (_, path) => (path.includes(lost) ? Response.json({ error: "not found" }, { status: 404 }) : undefined);
+    expect(await failure(check(later(23 * HOUR)))).toBe("SafepayError"); // it may turn up again
+    const next = await openPayment(later(25 * HOUR));
+    expect(next).not.toBe(lost);
+    expect((await myPayments()).map((p) => p.status).sort()).toEqual(["abandoned", "open"]);
   });
 
   test("paid just as the course filled up: they still get their place", async () => {
