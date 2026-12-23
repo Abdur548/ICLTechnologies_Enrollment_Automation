@@ -2,8 +2,17 @@ import { describe, expect, test } from "vitest";
 import { dueFromFirstPayment, generateInstalments, instalmentStatus, instalmentView, InvalidPlanError } from "@/domain/instalments";
 
 describe("generateInstalments", () => {
-  test("equal split puts the remainder on the last instalment", () => {
-    expect(generateInstalments({ kind: "equal", count: 3 }, 10000, "2027-01-15").map((i) => i.amountMinor)).toEqual([3333, 3333, 3334]);
+  test("an equal split puts the rounding difference on the first instalment", () => {
+    expect(generateInstalments({ kind: "equal", count: 3 }, 10000, "2027-01-15").map((i) => i.amountMinor)).toEqual([3334, 3333, 3333]);
+  });
+  test("a deposit takes the rounding difference, so the monthly payments are all the same", () => {
+    expect(
+      generateInstalments({ kind: "deposit_monthly", depositMinor: 5000, monthlyCount: 3 }, 30000, "2027-01-10").map((i) => i.amountMinor),
+    ).toEqual([5001, 8333, 8333, 8333]);
+  });
+  test("a total too small to split is invalid", () => {
+    expect(() => generateInstalments({ kind: "equal", count: 3 }, 2, "2027-01-10")).toThrow(InvalidPlanError);
+    expect(() => generateInstalments({ kind: "deposit_monthly", depositMinor: 5000, monthlyCount: 3 }, 5002, "2027-01-10")).toThrow(InvalidPlanError);
   });
   test("due dates count from the first date and clamp to month end", () => {
     expect(generateInstalments({ kind: "equal", count: 3 }, 10000, "2027-01-31").map((i) => i.dueDate)).toEqual(["2027-01-31", "2027-02-28", "2027-03-31"]);

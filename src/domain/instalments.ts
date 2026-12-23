@@ -20,26 +20,28 @@ function addMonths(firstDueDate: string, i: number): string {
   return DateTime.fromISO(firstDueDate, { zone: "UTC" }).plus({ months: i }).toISODate()!;
 }
 
-function split(totalMinor: number, count: number): number[] {
-  const base = Math.floor(totalMinor / count);
-  const parts = Array.from({ length: count }, () => base);
-  parts[count - 1] += totalMinor - base * count;
-  return parts;
-}
-
+/**
+ * Instalments 2 onwards are always the same amount, because Safepay charges the same amount every
+ * month. Any rounding difference goes on instalment 1, on top of the deposit when there is one.
+ */
 export function generateInstalments(plan: PaymentPlan, totalMinor: number, firstDueDate: string): PlannedInstalment[] {
   if (!isWholeMinor(totalMinor) || totalMinor === 0) throw new InvalidPlanError("Total must be a positive whole amount");
-  let amounts: number[];
+  let monthly: number;
+  let laterCount: number;
   if (plan.kind === "equal") {
     if (!Number.isInteger(plan.count) || plan.count < 1) throw new InvalidPlanError("At least one instalment is needed");
-    amounts = split(totalMinor, plan.count);
+    monthly = Math.floor(totalMinor / plan.count);
+    laterCount = plan.count - 1;
   } else {
     if (!Number.isInteger(plan.monthlyCount) || plan.monthlyCount < 1) throw new InvalidPlanError("At least one monthly payment is needed");
     if (!isWholeMinor(plan.depositMinor) || plan.depositMinor === 0 || plan.depositMinor >= totalMinor) {
       throw new InvalidPlanError("The deposit must be more than zero and less than the total");
     }
-    amounts = [plan.depositMinor, ...split(totalMinor - plan.depositMinor, plan.monthlyCount)];
+    monthly = Math.floor((totalMinor - plan.depositMinor) / plan.monthlyCount);
+    laterCount = plan.monthlyCount;
   }
+  if (monthly === 0) throw new InvalidPlanError("Each payment must be more than zero");
+  const amounts = [totalMinor - monthly * laterCount, ...Array.from({ length: laterCount }, () => monthly)];
   return amounts.map((amountMinor, i) => ({ number: i + 1, amountMinor, dueDate: addMonths(firstDueDate, i) }));
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  countdownText, describePlan, formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput,
+  countdownText, describeAutopay, describePlan, formatMoney, localInputToUtc, parseMinutesList, parseMoney, summariseSchedule, utcToLocalInput,
 } from "@/domain/format";
 
 describe("money", () => {
@@ -14,7 +14,8 @@ describe("money", () => {
   });
   test("formats minor units in the academy's currency", () => {
     expect(formatMoney(30000, "GBP")).toBe("£300.00");
-    expect(formatMoney(125050, "PKR")).toMatch(/1,250\.50/);
+    expect(formatMoney(125050, "AED")).toBe("AED\u00a01,250.50");
+    expect(formatMoney(1000000, "PKR")).toBe("Rs\u00a010,000.00");
   });
 });
 
@@ -62,8 +63,9 @@ describe("summariseSchedule", () => {
   });
 });
 
+const plan = (...amounts: number[]) => amounts.map((amountMinor, i) => ({ number: i + 1, amountMinor, dueDate: `2027-0${i + 1}-10` }));
+
 describe("describePlan", () => {
-  const plan = (...amounts: number[]) => amounts.map((amountMinor, i) => ({ number: i + 1, amountMinor, dueDate: `2027-0${i + 1}-10` }));
   test("one payment", () => {
     expect(describePlan(plan(30000), "GBP")).toBe("£300.00 today");
   });
@@ -71,8 +73,26 @@ describe("describePlan", () => {
     expect(describePlan(plan(10000, 10000, 10000), "GBP")).toBe("£100.00 today, then £100.00 a month for 2 months");
     expect(describePlan(plan(15000, 15000), "GBP")).toBe("£150.00 today, then £150.00 a month for 1 month");
   });
-  test("a deposit, then monthly payments that differ by a penny", () => {
-    expect(describePlan(plan(5000, 8333, 8333, 8334), "GBP")).toBe("£50.00 today, then £83.33, £83.33 and £83.34 monthly");
+  test("a deposit, then monthly payments", () => {
+    expect(describePlan(plan(5001, 8333, 8333, 8333), "GBP")).toBe("£50.01 today, then £83.33 a month for 3 months");
+  });
+});
+
+describe("describeAutopay", () => {
+  const sentence = (...amounts: number[]) => describeAutopay(plan(...amounts), "PKR")?.replaceAll("\u00a0", " ") ?? null;
+  test("spells out what is taken now, how much later, how often and by whom", () => {
+    expect(sentence(1000000, 1000000, 1000000)).toBe(
+      "Rs 10,000.00 now, then Rs 10,000.00 charged automatically on the same date each month, 2 times, through Safepay.",
+    );
+    expect(sentence(500100, 833300, 833300, 833300)).toBe(
+      "Rs 5,001.00 now, then Rs 8,333.00 charged automatically on the same date each month, 3 times, through Safepay.",
+    );
+  });
+  test("one later payment", () => {
+    expect(sentence(1000000, 1000000)).toBe("Rs 10,000.00 now, then Rs 10,000.00 charged automatically one month later, through Safepay.");
+  });
+  test("a single payment has nothing automatic to agree to", () => {
+    expect(sentence(3000000)).toBeNull();
   });
 });
 

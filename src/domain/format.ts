@@ -8,8 +8,11 @@ export function parseMoney(input: string): number | null {
   return Number(whole) * 100 + Number(frac.padEnd(2, "0"));
 }
 
+/** 1000000 → "Rs 10,000.00" in PKR, with a no-break space after "Rs". */
 export function formatMoney(minor: number, currency: string): string {
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(minor / 100);
+  return new Intl.NumberFormat("en-GB", {
+    style: "currency", currency, currencyDisplay: "narrowSymbol", minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).format(minor / 100);
 }
 
 /** A datetime-local value ("YYYY-MM-DDTHH:mm") read in the given zone. */
@@ -49,9 +52,9 @@ function clockTime(minutesIntoDay: number): string {
   return `${hour % 12 || 12}${minute ? `:${String(minute).padStart(2, "0")}` : ""}${hour < 12 ? "am" : "pm"}`;
 }
 
-/** ["Mon", "Wed", "Fri"] → "Mon, Wed & Fri" (or "… and …" with joiner "and"). */
-const listOf = (items: string[], joiner = "&") =>
-  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} ${joiner} ${items[items.length - 1]}`;
+/** ["Mon", "Wed", "Fri"] → "Mon, Wed & Fri". */
+const listOf = (items: string[]) =>
+  items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} & ${items[items.length - 1]}`;
 
 /**
  * A course's weekly pattern in the academy's time, from its class start times: "Tue & Thu, 7pm",
@@ -75,10 +78,15 @@ export function summariseSchedule(starts: Date[], timeZone: string): string {
 export function describePlan(plan: { amountMinor: number }[], currency: string): string {
   const [first, ...later] = plan.map((p) => formatMoney(p.amountMinor, currency));
   if (later.length === 0) return `${first} today`;
-  if (later.every((amount) => amount === later[0])) {
-    return `${first} today, then ${later[0]} a month for ${later.length} month${later.length === 1 ? "" : "s"}`;
-  }
-  return `${first} today, then ${listOf(later, "and")} monthly`;
+  return `${first} today, then ${later[0]} a month for ${later.length} month${later.length === 1 ? "" : "s"}`;
+}
+
+/** The sentence a student agrees to before automatic payments. Null when nothing is charged later. */
+export function describeAutopay(plan: { amountMinor: number }[], currency: string): string | null {
+  const [first, ...later] = plan.map((p) => formatMoney(p.amountMinor, currency));
+  if (later.length === 0) return null;
+  const when = later.length === 1 ? "one month later" : `on the same date each month, ${later.length} times`;
+  return `${first} now, then ${later[0]} charged automatically ${when}, through Safepay.`;
 }
 
 export { countdownText } from "./countdown";
