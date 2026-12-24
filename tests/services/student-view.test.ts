@@ -10,7 +10,7 @@ import { recordInstalmentPayment, setPaused } from "@/services/payments";
 import { startCheckout } from "@/services/safepay/checkout";
 import { stopAutopay } from "@/services/safepay/controls";
 import { checkPayments } from "@/services/safepay/sync";
-import { addAssignment, addSession } from "@/services/schedule";
+import { addAssignment, addSession, addSessionSeries } from "@/services/schedule";
 import { ForbiddenError, NotFoundError } from "@/services/errors";
 import { courses, students, users } from "@/db/schema";
 import type { Db } from "@/db/client";
@@ -67,6 +67,17 @@ describe("getStudentDashboard", () => {
       courseId: s.course.id, name: "GCSE Maths", priceMinor: 30000, startDate: "2027-01-05", endDate: "2027-04-01",
       schedule: "Tue & Thu, 7pm", plan: threeMonthly, full: false,
     }]);
+  });
+
+  test("a one-off class isn't shown as one of a course's weekly times", async () => {
+    const db = await createTestDb();
+    const s = await seedAcademy(db);
+    await addSessionSeries(db, s.owner, s.course.id, {
+      weekdays: [2, 4], localTime: "19:00", fromDate: "2027-01-12", toDate: "2027-01-28", durationMinutes: 60, joinUrl: "https://meet/x",
+    });
+    await addSession(db, s.owner, s.course.id, { startsAt: new Date("2027-01-14T12:30:00Z"), durationMinutes: 60, joinUrl: "https://meet/x" });
+    const { actor } = await signedUpStudent(db, s, NOW);
+    expect((await getStudentDashboard(db, actor, NOW)).openCourses[0].schedule).toBe("Tue & Thu, 7pm");
   });
 
   test("once enrolled, the student sees their classes, due dates and payments", async () => {

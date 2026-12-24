@@ -87,7 +87,7 @@ async function openCourses(db: Db, academy: Academy, studentId: string, today: s
   if (open.length === 0) return [];
   const ids = open.map((c) => c.id);
   const [upcoming, seats] = await Promise.all([
-    db.select({ courseId: classSessions.courseId, startsAt: classSessions.startsAt })
+    db.select({ courseId: classSessions.courseId, startsAt: classSessions.startsAt, seriesId: classSessions.seriesId })
       .from(classSessions)
       .where(and(inArray(classSessions.courseId, ids), eq(classSessions.cancelled, false), gte(classSessions.startsAt, now))),
     db.select({ courseId: enrollments.courseId, taken: count() })
@@ -95,13 +95,19 @@ async function openCourses(db: Db, academy: Academy, studentId: string, today: s
       .where(and(inArray(enrollments.courseId, ids), inArray(enrollments.state, ["paid", "enrolled"])))
       .groupBy(enrollments.courseId),
   ]);
+  // One-off classes aren't part of a weekly pattern, unless the course has no repeating ones.
+  const weeklyStarts = (courseId: string) => {
+    const classes = upcoming.filter((x) => x.courseId === courseId);
+    const repeating = classes.filter((x) => x.seriesId);
+    return (repeating.length > 0 ? repeating : classes).map((x) => x.startsAt);
+  };
   return open.map((c) => ({
     courseId: c.id,
     name: c.name,
     priceMinor: c.priceMinor,
     startDate: c.startDate,
     endDate: c.endDate,
-    schedule: summariseSchedule(upcoming.filter((x) => x.courseId === c.id).map((x) => x.startsAt), academy.timeZone),
+    schedule: summariseSchedule(weeklyStarts(c.id), academy.timeZone),
     plan: generateInstalments(c.paymentPlan, c.priceMinor, today),
     full: c.seatLimit != null && (seats.find((x) => x.courseId === c.id)?.taken ?? 0) >= c.seatLimit,
   }));

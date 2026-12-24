@@ -94,6 +94,8 @@ export default async function StudentHomePage({ searchParams }: { searchParams: 
                 <p>The join link isn&apos;t up yet.</p>
               )}
             </div>
+          ) : home.enrollments.some((e) => e.state === "enrolled") ? (
+            <p>No classes coming up. When your teacher adds one, it shows here with its join link.</p>
           ) : (
             <p>No classes yet. Once you&apos;re enrolled, your next class shows here with its join link.</p>
           )}

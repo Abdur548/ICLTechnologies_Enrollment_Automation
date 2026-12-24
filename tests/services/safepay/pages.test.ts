@@ -8,6 +8,7 @@ import AfterPaymentPage from "@/app/me/pay/[enrollmentId]/done/page";
 import PayPage from "@/app/me/pay/[enrollmentId]/page";
 import { setDb, type Db } from "@/db/client";
 import { safepayAccounts } from "@/db/schema";
+import { recordInstalmentPayment } from "@/services/payments";
 import { startCheckout } from "@/services/safepay/checkout";
 import { checkPayments } from "@/services/safepay/sync";
 import { safepayEnrollment } from "../../helpers/safepay";
@@ -59,6 +60,18 @@ test("a slow bank: every page says that the payment is being confirmed, and none
     expect(html, name).toMatch(/Confirming (your )?payment…/);
     expect(html, name).not.toMatch(/Finish payment setup|Continue to Safepay|nothing to pay/);
   }
+});
+
+test("a student who has paid isn't told that classes show \"once you're enrolled\"", async () => {
+  const now = new Date();
+  const { s, actor, enrollmentId } = await safepayEnrollment(db, now);
+  signedIn.actor = actor;
+  const dashboard = async () => renderToStaticMarkup(await StudentHomePage({ searchParams: Promise.resolve({}) }));
+  expect(await dashboard()).toContain("Once you&#x27;re enrolled, your next class shows here");
+  await recordInstalmentPayment(db, s.owner, { enrollmentId, number: 1 }, now);
+  const html = await dashboard();
+  expect(html).not.toContain("Once you&#x27;re enrolled");
+  expect(html).toContain("No classes coming up. When your teacher adds one, it shows here with its join link.");
 });
 
 test("back from Safepay while it can't be asked: they wait, and the log says why", async () => {
