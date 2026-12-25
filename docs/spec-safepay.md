@@ -78,21 +78,24 @@ Settled by Safepay's documentation since this was written:
 - Approving automatic payments always needs a Safepay account (Safepay's FAQ).
 - The app gives each approval its own plan and reference, so it can always find the student's subscription.
 - Safepay tries a failed automatic charge three times, on the billing date, the next day and two days after that, and then gives up.
-- Safepay cancels only a subscription that is running or hasn't started. One whose charge has failed is paused instead, with its charges voided.
 
-Seen in Safepay's sandbox on 23 December 2026, with the academy's real test keys:
+Seen in Safepay's sandbox from 23 to 25 December 2026, with the academy's real test keys:
 - **Connecting:** both keys are accepted. Made-up ones are refused, the owner is told which key was wrong, and the old connection stays.
 - **Paying once:** Safepay's page shows the right amount and needs no Safepay account. A refused card is refused on that page, where the student can try another. The API shows the payment as paid within a second of the student coming back, so the app doesn't depend on notifications.
 - **Leaving half way:** going back, pressing "Cancel payment" on Safepay's page, or stopping while the bank waits for its code all leave the payment open. "Finish payment setup" opens that same payment again, never a second one.
 - **A deposit first:** once it is paid the student is enrolled and goes straight on to approving the rest.
-- **Approving automatic payments** asks the student to sign in to Safepay or create an account: name, email, password, phone and a check that they aren't a robot.
+- **Approving automatic payments** asks the student to sign in to Safepay or create an account: name, email, password, phone and a check that they aren't a robot. The page works for 15 minutes, not the hour in Safepay's documentation. The app says so beforehand, and a student who took longer starts again from their dashboard.
 - **Cash while an approval page is open:** the app closes the plan at Safepay before it records the cash. The open page then answers "Plan is archived. Cannot subscribe to the Plan."
+- **The first automatic payment** is taken within a minute or so of approving it. After a deposit nothing is taken at approval: the first one is planned for instalment 2's due date.
+- **Later payments** come by themselves at the planned times (watched 3 minutes apart). After the last one Safepay ends the subscription, and nothing more is charged.
+- **A declined automatic payment** is planned again for 24 hours later. The subscription's own status stays as it was, where the documentation says it becomes past due, so the app goes by the payments. The owner sees the reason Safepay gives.
+- **Stopping** cancels the subscription and voids what was still planned, whether it is running, waiting for its first payment or between two tries of a declined one. Nothing was charged afterwards.
+- **Refunds** made in Safepay are listed beside the payments. The app doesn't take them for payments.
+- **A pause made in Safepay's dashboard** holds the next payment back, even when its day passes. Student and owner see that the payments are paused, and nobody can pay that instalment another way meanwhile. Safepay can't cancel a paused subscription. So when the owner stops it in the app it stays paused at Safepay, and the owner is told not to resume it there. When somebody resumed it anyway, the app stopped it for good at its next check.
+- **Resuming after a payment's day has passed** makes Safepay take two payments within a minute or two: the one it held back, and one for the month that starts then. The app can't prevent that. It counts them as the next two instalments and goes on with the next date Safepay has planned. While payments are paused it warns the owner, and suggests stopping them in the app instead. With one instalment left, Safepay took one payment and ended the subscription.
 
-Still open. The rest of the sandbox run settles the first four, and anything that turns out differently comes back to the product owner before the design changes:
-- whether the first automatic charge happens at approval, and whether a delayed start lands on instalment 2's due date;
-- whether the later charges come at the sandbox's test interval (Safepay accepts 3 minutes) and end after the last one;
-- how a declined automatic charge shows, and when Safepay tries again;
-- whether stopping ends the charges in every state;
+Still open:
+- what Safepay says once it has given up on a payment. By its documentation that is after the third try, which nobody could wait for here. The app expects a failed payment or an unpaid subscription, and then lets the student pay by hand;
 - how notification signatures are computed (this needs a public address, so the first live or staging site settles it).
 
 ## 9. Goals, non-goals, anti-goals

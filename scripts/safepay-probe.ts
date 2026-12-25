@@ -24,7 +24,7 @@ if (!publicKey || !secretKey) throw new Error("Put SAFEPAY_SANDBOX_PUBLIC_KEY an
 const api = safepayApi({ publicKey, secretKey }, "sandbox");
 
 const say = (text: string) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${text}`);
-const hide = (text: string) => text.replaceAll(publicKey, "<public key>").replaceAll(secretKey, "<secret key>");
+const hide = (text: string) => text.replaceAll(publicKey, "<public key>").replaceAll(secretKey, "<secret key>").replace(/"phone":"[^"]*"/g, '"phone":"<hidden>"');
 
 /** Safepay's own words, for fields the client doesn't read. */
 async function raw(method: string, path: string, body?: unknown): Promise<string> {
@@ -105,7 +105,10 @@ async function main() {
   } else if (what === "failing") {
     await approve("Probe failing 2 payments", 405_100, 2, 1);
   } else if (what === "end-trial" && id) {
-    say(await raw("PUT", `/client/subscriptions/v1/${id}`, { trial_end: "now" }));
+    // Ending the trial leaves the charge on its old date. Moving the billing date as well plans a new one for now.
+    for (const change of [{ trial_end: "now" }, { billing_cycle_anchor: "now", proration_behavior: "NONE_PRORATION_BEHAVIOR" }]) {
+      say(await raw("PUT", `/client/subscriptions/v1/${id}`, change));
+    }
   } else if (what === "stop" && id) {
     say(JSON.stringify(await api.stopSubscription(id)));
   } else if (what === "watch" && id) {
