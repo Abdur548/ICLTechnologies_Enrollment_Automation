@@ -136,6 +136,10 @@ export class FakeSafepay {
     this.charges.set(`txn_${randomUUID()}`, { ...this.get(this.charges, txn), at, type: "REFUND" });
   }
 
+  /**
+   * What becomes of a charge. As in the sandbox, one that fails leaves the subscription's status
+   * alone: the PAST_DUE and UNPAID of Safepay's documentation never showed. Set those by hand.
+   */
   setCharge(txn: string, status: ChargeStatus): void {
     const charge = this.get(this.charges, txn);
     const s = this.get(this.subscriptions, charge.sub);
@@ -149,9 +153,6 @@ export class FakeSafepay {
       s.status = s.paidCycles >= plan.number_of_billing_cycles ? "ENDED" : "ACTIVE";
       const next = this.startPeriod(charge.sub, s.paidCycles);
       if (s.status === "ACTIVE" && this.planned(charge.sub).length === 0) this.planCharge(charge.sub, next);
-    } else if (s.status === "ACTIVE" || s.status === "PAST_DUE") { // the first charge of all leaves INCOMPLETE and TRIALING as they are
-      if (status === "RETRY") s.status = "PAST_DUE";
-      if (status === "FAILED") s.status = "UNPAID";
     }
   }
 

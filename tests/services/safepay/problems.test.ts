@@ -133,13 +133,15 @@ describe("charged twice", () => {
 });
 
 describe("a charge that fails", () => {
-  test("Safepay will try again: the student hears once, and nobody pays by hand meanwhile", async () => {
+  // The sandbox goes on saying ACTIVE. Its documentation says PAST_DUE.
+  test.each(["ACTIVE", "PAST_DUE"])("Safepay will try again (%s): the student hears once, and nobody pays by hand meanwhile", async (status) => {
     await enrolledWith();
     const sub = await running();
     const charge = fake.charge(sub, "RETRY", FEB);
+    fake.setSubscription(sub, { status });
     await check(FEB);
     await check(after(FEB, 1));
-    expect(await myAutopays()).toMatchObject([{ status: "failing", safepayStatus: "PAST_DUE", lastFailure: NO_FUNDS }]);
+    expect(await myAutopays()).toMatchObject([{ status: "failing", safepayStatus: status, lastFailure: NO_FUNDS }]);
     expect((await plan())[1]).toMatchObject({ status: "due", dueDate: "2027-02-10" }); // still late, however far Safepay's own period runs
     const told = await messages("autopay_failed");
     expect(told).toMatchObject([{
@@ -153,12 +155,13 @@ describe("a charge that fails", () => {
     expect(await myAutopays()).toMatchObject([{ status: "active", lastFailure: null, nextChargeOn: "2027-03-10" }]);
   });
 
-  test("Safepay has given up: it is stopped for good, and the student pays the rest themselves", async () => {
+  test("Safepay has given up, and won't cancel it: it is paused for good, and the student pays the rest themselves", async () => {
     await enrolledWith();
     const sub = await running();
     fake.charge(sub, "FAILED", FEB);
+    fake.setSubscription(sub, { status: "UNPAID" });
     await check(FEB);
-    expect(fake.subscription(sub)).toEqual({ status: "PAUSED", voided: true }); // Safepay doesn't cancel an unpaid one
+    expect(fake.subscription(sub)).toEqual({ status: "PAUSED", voided: true });
     expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "failed", lastFailure: NO_FUNDS, endedAt: FEB, nextChargeOn: null }]);
     expect(await step(FEB)).toEqual({ kind: "pay", number: 2, amountMinor: 10000 });
     expect(await messages("autopay_failed")).toMatchObject([{

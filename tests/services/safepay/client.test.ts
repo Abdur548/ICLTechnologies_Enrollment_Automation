@@ -100,8 +100,12 @@ describe("subscriptions", () => {
   test("stopping cancels, or pauses with charges voided once Safepay refuses to cancel", async () => {
     const running = fake.approve(await plan());
     expect((await api.stopSubscription(running)).status).toBe("CANCELED");
+    const failing = fake.approve(await plan());
+    const charge = fake.charge(failing, "RETRY");
+    expect((await api.stopSubscription(failing)).status).toBe("CANCELED");
+    expect(await api.chargesOf(failing)).toMatchObject([{ status: "COMPLETE" }, { ref: charge, status: "VOID" }]); // no more tries
     const gaveUp = fake.approve(await plan());
-    fake.charge(gaveUp, "FAILED");
+    fake.setSubscription(gaveUp, { status: "UNPAID" }); // which its documentation says it won't cancel
     expect((await api.stopSubscription(gaveUp)).status).toBe("PAUSED");
     expect((await api.stopSubscription(running)).status).toBe("CANCELED"); // stopped already, which is what we want
     expect((await api.stopSubscription(gaveUp)).status).toBe("PAUSED");
