@@ -53,8 +53,8 @@ export function afterSafepay(
 
 const PHASES: Record<string, Phase> = {
   INCOMPLETE: "starting", // until the first charge succeeds
-  TRAILING: "running", // Safepay's spelling of a trial
-  TRIALING: "running",
+  TRIALING: "running", // until the first charge of a delayed start
+  TRAILING: "running", // the same, as Safepay's documentation spells it
   ACTIVE: "running",
   PAST_DUE: "failing", // Safepay will try again
   UNPAID: "failed", // Safepay has given up
@@ -128,7 +128,7 @@ type Tone = "ok" | "warn" | "bad" | "";
  */
 export function autopayLine(
   autopays: (Shown & { amountMinor: number; nextChargeOn: string | null; lastFailure: string | null })[],
-): { text: string; tone: Tone; reason: string | null; next: { amountMinor: number; on: string } | null; canStop: boolean } | null {
+): { text: string; tone: Tone; reason: string | null; next: { amountMinor: number; on: string } | null; canStop: boolean; paused: boolean } | null {
   const latest = autopays.findLast((a) => autopayLabel(a) !== null);
   if (!latest) return null;
   const label = autopayLabel(latest)!;
@@ -138,15 +138,19 @@ export function autopayLine(
     // After a failure Safepay picks its own day to try again.
     next: latest.status === "active" && latest.nextChargeOn ? { amountMinor: latest.amountMinor, on: latest.nextChargeOn } : null,
     canStop: latest.status === "active" || latest.status === "failing",
+    paused: isPaused(latest),
   };
 }
+
+/** Somebody has paused it in Safepay's dashboard. */
+const isPaused = (a: Shown) => a.status === "failing" && a.safepayStatus === "PAUSED";
 
 /** How an autopay reads to the student and the owner. Null when there is nothing to say about it. */
 export function autopayLabel(a: Shown): { text: string; tone: Tone } | null {
   if (isConfirming(a)) return { text: "Confirming payment…", tone: "" };
   if (a.status === "active") return { text: "Automatic payments on", tone: "ok" };
   if (a.status === "failing") {
-    return a.safepayStatus === "PAUSED"
+    return isPaused(a)
       ? { text: "Automatic payments paused in Safepay", tone: "warn" }
       : { text: "Automatic payment failed", tone: "bad" };
   }

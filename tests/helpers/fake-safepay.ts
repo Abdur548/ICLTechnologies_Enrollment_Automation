@@ -17,6 +17,7 @@ type Plan = {
 };
 type Subscription = {
   owner: string; planId: string; status: string; createdAt: Date; trialEnd: Date | null; periodEnd: Date | null; paidCycles: number; voided: boolean;
+  resumed: { at: Date; paidCycles: number } | null;
 };
 type Charge = { sub: string; status: ChargeStatus; at: Date; failures: Date[]; type: "PAYMENT" | "REFUND" };
 
@@ -89,7 +90,7 @@ export class FakeSafepay {
     const createdAt = this.now();
     const trialEnd = plan.trial_period_days > 0 ? DateTime.fromJSDate(createdAt).plus({ days: plan.trial_period_days }).toJSDate() : null;
     this.subscriptions.set(id, {
-      owner: plan.owner, planId, status: trialEnd ? "TRIALING" : "INCOMPLETE", createdAt, trialEnd, periodEnd: null, paidCycles: 0, voided: false,
+      owner: plan.owner, planId, status: trialEnd ? "TRIALING" : "INCOMPLETE", createdAt, trialEnd, periodEnd: null, paidCycles: 0, voided: false, resumed: null,
     });
     this.startPeriod(id, 1);
     if (trialEnd) this.planCharge(id, trialEnd);
@@ -108,13 +109,15 @@ export class FakeSafepay {
 
   /**
    * The nth period runs until a second before the next charge. It is counted from the first charge's
-   * date, so a charge that came late doesn't move the ones after it. The answer is that next charge.
+   * date, so a charge that came late doesn't move the ones after it. Only resuming late starts the
+   * count afresh. The answer is that next charge.
    */
   private startPeriod(sub: string, n: number): Date {
     const s = this.get(this.subscriptions, sub);
     const { interval, interval_count } = this.get(this.plans, s.planId);
-    const step = interval === "MONTH" ? { months: n * interval_count } : { minutes: n * interval_count };
-    const next = DateTime.fromJSDate(s.trialEnd ?? s.createdAt, { zone: "UTC" }).plus(step).toJSDate();
+    const periods = (n - (s.resumed?.paidCycles ?? 0)) * interval_count;
+    const step = interval === "MONTH" ? { months: periods } : { minutes: periods };
+    const next = DateTime.fromJSDate(s.resumed?.at ?? s.trialEnd ?? s.createdAt, { zone: "UTC" }).plus(step).toJSDate();
     s.periodEnd = new Date(next.getTime() - 1000);
     return next;
   }
@@ -152,7 +155,7 @@ export class FakeSafepay {
       s.paidCycles += 1;
       s.status = s.paidCycles >= plan.number_of_billing_cycles ? "ENDED" : "ACTIVE";
       const next = this.startPeriod(charge.sub, s.paidCycles);
-      if (s.status === "ACTIVE" && this.planned(charge.sub).length === 0) this.planCharge(charge.sub, next);
+      if (s.status === "ACTIVE") this.planCharge(charge.sub, next);
     }
   }
 
@@ -164,6 +167,19 @@ export class FakeSafepay {
       else s.periodEnd = patch.nextChargeAt;
       for (const ref of this.planned(sub)) this.get(this.charges, ref).at = patch.nextChargeAt;
     }
+  }
+
+  /**
+   * Somebody resumes a paused subscription in Safepay's dashboard. If the day of the payment it held
+   * back has passed, the sandbox adds one that is due at once, and counts the months from there.
+   * The answer is that added charge.
+   */
+  resume(sub: string): string | null {
+    const s = this.get(this.subscriptions, sub);
+    s.status = "ACTIVE";
+    if (!this.planned(sub).some((ref) => this.get(this.charges, ref).at <= this.now())) return null;
+    s.resumed = { at: this.now(), paidCycles: s.paidCycles };
+    return this.planCharge(sub, this.now());
   }
 
   subscription(sub: string): { status: string; voided: boolean } {
@@ -227,7 +243,7 @@ export class FakeSafepay {
     if ((found = called("POST", /^\/client\/subscriptions\/v1\/([^/]+)\/cancel$/))) {
       const s = mine(this.subscriptions, found[1]);
       if (!s) return answer(404, { error: "subscription not found" });
-      if (!["TRIALING", "INCOMPLETE", "ACTIVE"].includes(s.status)) return answer(406, { error: "cannot cancel subscription" });
+      if (!["TRIALING", "INCOMPLETE", "ACTIVE"].includes(s.status)) return answer(406, { error: `cannot cancel subscription having status '${s.status}'` });
       s.status = "CANCELED";
       this.voidCharges(found[1]);
       return answer(200, { data: { request_id: "" } });
@@ -236,8 +252,8 @@ export class FakeSafepay {
       const s = mine(this.subscriptions, found[1]);
       if (!s) return answer(404, { error: "subscription not found" });
       const behaviour = (body?.pause_collection as { payment_collection_behavior?: string } | undefined)?.payment_collection_behavior;
-      const over = s.status !== "PAUSED" && FINISHED.includes(s.status);
-      if (behaviour !== "MARK_VOID" || over) return answer(406, { error: "cannot update subscription" });
+      if (s.status === "PAUSED") return answer(409, { error: "subscription is already paused" });
+      if (behaviour !== "MARK_VOID" || FINISHED.includes(s.status)) return answer(406, { error: "cannot update subscription" });
       s.status = "PAUSED";
       s.voided = true;
       this.voidCharges(found[1]);

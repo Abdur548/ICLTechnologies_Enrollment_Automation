@@ -250,9 +250,9 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
     getSubscription,
 
     /**
-     * No more charges. Safepay won't cancel a subscription whose charge has failed, or a paused one,
-     * so those are paused with their charges voided. A pause somebody made in Safepay's dashboard may
-     * be holding charges back for later, so it gets the same.
+     * No more charges: it is cancelled, which voids the ones still planned. Safepay can neither cancel
+     * a paused one nor change its pause, so that one comes back as PAUSED and somebody could resume it.
+     * By its documentation it won't cancel an unpaid one either: we pause that, with its charges voided.
      */
     async stopSubscription(id: string): Promise<SafepaySubscription> {
       try {
@@ -260,14 +260,8 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
       } catch (e) {
         if (!(e instanceof SafepayError) || e.status !== 406) throw e;
         const current = await getSubscription(id);
-        const phase = phaseOf(current.status);
-        if (phase === "over") return current;
-        try {
-          await call(anything, "PUT", subscriptionPath(id), { pause_collection: { payment_collection_behavior: "MARK_VOID" } });
-        } catch (e) {
-          if (phase === "paused" && e instanceof SafepayError && e.refused) return current; // it won't change the pause it has
-          throw e;
-        }
+        if (["over", "paused"].includes(phaseOf(current.status))) return current;
+        await call(anything, "PUT", subscriptionPath(id), { pause_collection: { payment_collection_behavior: "MARK_VOID" } });
       }
       return getSubscription(id);
     },

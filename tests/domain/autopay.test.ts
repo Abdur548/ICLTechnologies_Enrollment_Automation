@@ -183,17 +183,22 @@ describe("an enrollment's automatic payments in one line", () => {
   });
   test("running: the next charge, and the owner can stop them", () => {
     expect(autopayLine([one()])).toEqual({
-      text: "Automatic payments on", tone: "ok", reason: null, next: { amountMinor: 8333, on: "2027-02-10" }, canStop: true,
+      text: "Automatic payments on", tone: "ok", reason: null, next: { amountMinor: 8333, on: "2027-02-10" }, canStop: true, paused: false,
     });
   });
   test("failing: why, and no date, because Safepay tries again when it likes", () => {
     expect(autopayLine([one({ status: "failing", safepayStatus: "PAST_DUE", lastFailure: "Insufficient funds" })])).toEqual({
-      text: "Automatic payment failed", tone: "bad", reason: "Insufficient funds", next: null, canStop: true,
+      text: "Automatic payment failed", tone: "bad", reason: "Insufficient funds", next: null, canStop: true, paused: false,
+    });
+  });
+  test("paused in Safepay's dashboard: no reason and no date, and the owner can still stop them", () => {
+    expect(autopayLine([one({ status: "failing", safepayStatus: "PAUSED" })])).toEqual({
+      text: "Automatic payments paused in Safepay", tone: "warn", reason: null, next: null, canStop: true, paused: true,
     });
   });
   test("a failure from before no longer matters once they are stopped", () => {
     expect(autopayLine([one({ status: "ended", endReason: "stopped", nextChargeOn: null, lastFailure: "Insufficient funds" })])).toEqual({
-      text: "Automatic payments stopped", tone: "warn", reason: null, next: null, canStop: false,
+      text: "Automatic payments stopped", tone: "warn", reason: null, next: null, canStop: false, paused: false,
     });
   });
   test("the latest that came to something, and nothing at all before that", () => {

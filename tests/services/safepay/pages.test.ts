@@ -10,6 +10,7 @@ import AfterPaymentPage from "@/app/me/pay/[enrollmentId]/done/page";
 import PayPage from "@/app/me/pay/[enrollmentId]/page";
 import { setDb, type Db } from "@/db/client";
 import { safepayAccounts } from "@/db/schema";
+import type { Actor } from "@/domain/permissions";
 import { createCourse } from "@/services/courses";
 import { recordInstalmentPayment } from "@/services/payments";
 import { startCheckout } from "@/services/safepay/checkout";
@@ -127,6 +128,27 @@ test("the owner sees that an automatic payment failed, and what Safepay said abo
   const html = renderToStaticMarkup(await StudentsPage({ searchParams: Promise.resolve({}) }));
   expect(html).toContain('<span class="badge bad">Automatic payment failed</span>');
   expect(html).toContain(`Safepay&#x27;s answer for their card: “${NO_FUNDS}”`);
+});
+
+test("paused in Safepay's dashboard: the owner, and only the owner, is warned about resuming them there", async () => {
+  const now = new Date();
+  const { s, fake, actor, enrollmentId } = await safepayEnrollment(db, now);
+  signedIn.actor = actor;
+  const sub = fake.approve(new URL((await startCheckout(db, actor, enrollmentId, now)).url).searchParams.get("plan_id")!);
+  const seenBy = async (who: Actor) => {
+    signedIn.actor = who;
+    const searchParams = Promise.resolve({});
+    return renderToStaticMarkup(await (who.role === "student" ? StudentHomePage({ searchParams }) : StudentsPage({ searchParams })));
+  };
+  const warning = "Don&#x27;t resume them in Safepay once a payment&#x27;s day has passed: it would take two payments at once.";
+  await checkPayments(db, enrollmentId, now);
+  expect(await seenBy(s.owner)).toContain("Automatic payments on");
+  expect(await seenBy(s.owner)).not.toContain(warning);
+  fake.setSubscription(sub, { status: "PAUSED" });
+  await checkPayments(db, enrollmentId, now);
+  expect(await seenBy(s.owner)).toContain(warning);
+  expect(await seenBy(actor)).toContain("Automatic payments paused in Safepay");
+  expect(await seenBy(actor)).not.toContain(warning);
 });
 
 test("a student whom Safepay turns down for good isn't told to try again, and the log says why", async () => {

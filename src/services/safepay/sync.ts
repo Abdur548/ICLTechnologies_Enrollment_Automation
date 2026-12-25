@@ -329,7 +329,7 @@ async function follow({ tx, p, now, found, tried }: Look, autopay: Autopay, kept
   const stopping = autopay.status === "stopping";
   const save = (values: Partial<Autopay>) => tx.update(autopays).set({ safepayStatus: kept.status, ...values }).where(eq(autopays.id, autopay.id));
   const lastFailure = failed(kept).at(-1)?.failure ?? null;
-  // A pause counts as stopped only once Safepay has taken ours: another one may be holding charges back for later.
+  // Somebody else's pause may hold a charge back for later. It counts as stopped only once we have tried to stop it.
   const pausedForGood = phase === "paused" && stopping && tried !== null && tried.stopped.includes(kept.id);
 
   if (phase === "over" || pausedForGood) {
@@ -357,8 +357,8 @@ async function follow({ tx, p, now, found, tried }: Look, autopay: Autopay, kept
     // Safepay may already name next month's date, so leave the dates alone until this charge has settled.
     await save({ status: "active", nextChargeOn: null, lastFailure: null });
   } else {
-    // Safepay's period ends a second before the next charge, so look at the date a minute later.
-    const nextChargeOn = kept.nextChargeAt && todayIn(p.academy.timeZone, new Date(kept.nextChargeAt.getTime() + MINUTE_MS));
+    const next = nextCharge(kept, now);
+    const nextChargeOn = next && todayIn(p.academy.timeZone, next);
     await save({ status: "active", nextChargeOn, lastFailure: null });
     if (!nextChargeOn) return;
     for (const [i, line] of due.entries()) {
@@ -366,6 +366,15 @@ async function follow({ tx, p, now, found, tried }: Look, autopay: Autopay, kept
     }
   }
 }
+
+/**
+ * When Safepay charges next: the first charge it has planned from now on. Its period may already run
+ * to the one after that, because two are planned once somebody has resumed a paused subscription
+ * late. With none planned the period has to do: it ends a second before the next charge, so take the
+ * minute after.
+ */
+const nextCharge = (a: Approval, now: Date): Date | null =>
+  a.charges.find((c) => c.status === "READY" && c.at > now)?.at ?? (a.nextChargeAt && new Date(a.nextChargeAt.getTime() + MINUTE_MS));
 
 /** The instalments these automatic payments are for that nobody has paid yet, next one first. */
 const stillDue = (tx: Db, autopay: Autopay) =>

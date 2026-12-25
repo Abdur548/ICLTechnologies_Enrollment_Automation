@@ -212,6 +212,39 @@ describe("a charge that fails", () => {
     await check(after(FEB, 1));
     expect((await autopay()).status).toBe("active");
   });
+
+  test("resumed there after a payment's day: Safepay takes two at once, and the next date we name is the next one it has planned", async () => {
+    await enrolledWith({ kind: "equal", count: 4 });
+    const sub = await running();
+    fake.setSubscription(sub, { status: "PAUSED" });
+    await check(FEB);
+    const LATE = new Date("2027-02-20T10:00:00Z");
+    fake.now = () => LATE;
+    fake.resume(sub);
+    fake.charge(sub); // the one the pause held back
+    fake.charge(sub); // and one for the month that starts now
+    await check(LATE);
+    expect(await statuses()).toEqual(["paid", "paid", "paid", "due"]);
+    expect(await myAutopays()).toMatchObject([{ status: "active", nextChargeOn: "2027-03-20" }]);
+    expect((await plan()).at(-1)).toMatchObject({ dueDate: "2027-03-20" });
+    fake.charge(sub, "COMPLETE", new Date("2027-03-20T10:00:00Z"));
+    await check(new Date("2027-03-20T11:00:00Z")); // the last one: the fifth, which Safepay had planned too, never comes
+    expect(await statuses()).toEqual(["paid", "paid", "paid", "paid"]);
+    expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "completed" }]);
+  });
+
+  test("resumed there, and Safepay leaves the payment it had held back for later: no date that has passed is called the next one", async () => {
+    await enrolledWith({ kind: "equal", count: 4 });
+    const sub = await running();
+    fake.setSubscription(sub, { status: "PAUSED" });
+    await check(FEB);
+    const LATE = new Date("2027-02-20T10:00:00Z");
+    fake.now = () => LATE;
+    fake.setCharge(fake.resume(sub)!, "COMPLETE");
+    await check(LATE);
+    expect(await statuses()).toEqual(["paid", "paid", "due", "due"]);
+    expect(await myAutopays()).toMatchObject([{ status: "active", nextChargeOn: "2027-03-20" }]);
+  });
 });
 
 describe("the owner stops automatic payments", () => {
@@ -290,25 +323,16 @@ describe("the owner stops automatic payments", () => {
     expect((await autopay()).status).toBe("stopping");
   });
 
-  test("paused in Safepay before that: what the pause holds back is voided, and the owner hears not to resume it", async () => {
+  test("paused in Safepay before that: it can't be cancelled there, so the owner hears not to resume it", async () => {
     await enrolledWith();
     const sub = await running();
     fake.setSubscription(sub, { status: "PAUSED" });
     await check(after(NOW, 1));
     expect(await stopAutopay(db, s.owner, enrollmentId, FEB)).toEqual({ stopped: true });
-    expect(fake.subscription(sub)).toEqual({ status: "PAUSED", voided: true });
+    expect(fake.subscription(sub)).toEqual({ status: "PAUSED", voided: false }); // so it still holds the next charge back
     expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "stopped" }]);
     expect(await problems()).toMatchObject([{ problem: "only_paused", reference: sub, text: expect.stringContaining("Don't resume") }]);
     expect(await byHand(2, FEB)).toEqual({ alreadyPaid: false, enrolledNow: false });
-  });
-
-  test("the same when Safepay won't change a pause it already has", async () => {
-    await enrolledWith();
-    const sub = await running();
-    fake.setSubscription(sub, { status: "PAUSED" });
-    fake.intercept = async (method) => (method === "PUT" ? new Response("{}", { status: 406 }) : undefined);
-    expect(await stopAutopay(db, s.owner, enrollmentId, FEB)).toEqual({ stopped: true });
-    expect(await problems()).toMatchObject([{ problem: "only_paused", reference: sub }]);
   });
 
   test("paused, but Safepay doesn't answer: not stopped until it does", async () => {

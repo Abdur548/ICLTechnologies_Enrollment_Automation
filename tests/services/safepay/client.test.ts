@@ -110,6 +110,7 @@ describe("subscriptions", () => {
     expect((await api.stopSubscription(running)).status).toBe("CANCELED"); // stopped already, which is what we want
     expect((await api.stopSubscription(gaveUp)).status).toBe("PAUSED");
     expect(fake.subscription(gaveUp)).toEqual({ status: "PAUSED", voided: true });
+    expect(fake.requests.filter((r) => r.method === "PUT")).toHaveLength(1); // Safepay refuses to change a pause it already has
   });
   test("an entry for nothing, such as the start of a trial, isn't a charge", async () => {
     const entry = { token: "txn_0", status: "COMPLETE", amount: "0", currency: "PKR", charge_at: NOW.toISOString(), subscription_id: "sub_1", failures: [] };

@@ -29,6 +29,12 @@ function Payments({ row, currency, timeZone }: { row: StudentRow; currency: stri
           )}
         </div>
       )}
+      {autopay?.paused && (
+        <p className="muted">
+          Don&apos;t resume them in Safepay once a payment&apos;s day has passed: it would take two payments at once. Stop them here
+          instead, and the student pays the rest one by one.
+        </p>
+      )}
       {row.instalments?.map((i) => (
         <div key={i.number} className="payment-line">
           #{i.number} {money(i.amountMinor)} · due {formatDate(i.dueDate)}{" "}
