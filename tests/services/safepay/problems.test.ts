@@ -13,7 +13,7 @@ import { getPaymentView, startCheckout } from "@/services/safepay/checkout";
 import { SafepayError } from "@/services/safepay/client";
 import { payByHand, stopAutopay } from "@/services/safepay/controls";
 import { checkPayments } from "@/services/safepay/sync";
-import type { FakeSafepay } from "../../helpers/fake-safepay";
+import { NO_FUNDS, type FakeSafepay } from "../../helpers/fake-safepay";
 import type { Seed } from "../../helpers/fixtures";
 import { confirmedEnrollment } from "../../helpers/flows";
 import { safepayEnrollment } from "../../helpers/safepay";
@@ -100,7 +100,7 @@ describe("charged twice", () => {
     fake.now = () => after(NOW, 0.01);
     const second = fake.approve(planId);
     await check(after(NOW, 0.02));
-    expect([fake.subscription(first).status, fake.subscription(second).status]).toEqual(["TRAILING", "CANCELED"]);
+    expect([fake.subscription(first).status, fake.subscription(second).status]).toEqual(["TRIALING", "CANCELED"]);
     expect(await problems()).toMatchObject([{ problem: "duplicate_stopped", reference: second }]);
     expect(await myAutopays()).toMatchObject([{ status: "active", subscriptionId: first }]);
   });
@@ -139,7 +139,7 @@ describe("a charge that fails", () => {
     const charge = fake.charge(sub, "RETRY", FEB);
     await check(FEB);
     await check(after(FEB, 1));
-    expect(await myAutopays()).toMatchObject([{ status: "failing", safepayStatus: "PAST_DUE", lastFailure: "Insufficient funds" }]);
+    expect(await myAutopays()).toMatchObject([{ status: "failing", safepayStatus: "PAST_DUE", lastFailure: NO_FUNDS }]);
     expect((await plan())[1]).toMatchObject({ status: "due", dueDate: "2027-02-10" }); // still late, however far Safepay's own period runs
     const told = await messages("autopay_failed");
     expect(told).toMatchObject([{
@@ -159,7 +159,7 @@ describe("a charge that fails", () => {
     fake.charge(sub, "FAILED", FEB);
     await check(FEB);
     expect(fake.subscription(sub)).toEqual({ status: "PAUSED", voided: true }); // Safepay doesn't cancel an unpaid one
-    expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "failed", lastFailure: "Insufficient funds", endedAt: FEB, nextChargeOn: null }]);
+    expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "failed", lastFailure: NO_FUNDS, endedAt: FEB, nextChargeOn: null }]);
     expect(await step(FEB)).toEqual({ kind: "pay", number: 2, amountMinor: 10000 });
     expect(await messages("autopay_failed")).toMatchObject([{
       key: `autopay:${(await autopay()).id}:gave_up`,

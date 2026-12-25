@@ -69,6 +69,9 @@ export function phaseOf(safepayStatus: string): Phase {
   return PHASES[safepayStatus] ?? "running";
 }
 
+/** The bank said no. RETRY: Safepay will try the same charge again. */
+export const chargeFailed = (charge: { status: string }) => charge.status === "RETRY" || charge.status === "FAILED";
+
 /**
  * Is Safepay taking this charge right now? One planned for later isn't on its way yet: after a
  * failure Safepay may already list tomorrow's try. One that still hasn't settled after a day no

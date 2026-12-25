@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestDb } from "../helpers/test-db";
 import { seedAcademy } from "../helpers/fixtures";
 import { confirmedEnrollment, signedUpStudent } from "../helpers/flows";
+import { NO_FUNDS } from "../helpers/fake-safepay";
 import { safepayEnrollment } from "../helpers/safepay";
 import { courseRoster, listSignups, listStudents } from "@/services/students";
 import { createCourse } from "@/services/courses";
@@ -109,11 +110,11 @@ describe("card payments, as the owner sees them", () => {
     const { db, fake, sub, enrollmentId, row } = await paying();
     const txn = fake.charge(sub, "RETRY", FEB);
     await checkPayments(db, enrollmentId, FEB);
-    expect(await row(FEB)).toMatchObject({ needsAttention: true, autopay: { text: "Automatic payment failed", reason: "Insufficient funds", next: null, canStop: true } });
+    expect(await row(FEB)).toMatchObject({ needsAttention: true, autopay: { text: "Automatic payment failed", reason: NO_FUNDS, next: null, canStop: true } });
     const later = new Date(FEB.getTime() + 3 * 86_400_000);
     fake.setCharge(txn, "FAILED");
     await checkPayments(db, enrollmentId, later);
-    expect(await row(later)).toMatchObject({ needsAttention: true, autopay: { text: "Automatic payments failed", reason: "Insufficient funds", canStop: false } });
+    expect(await row(later)).toMatchObject({ needsAttention: true, autopay: { text: "Automatic payments failed", reason: NO_FUNDS, canStop: false } });
   });
 
   test("a stop that Safepay hasn't confirmed needs attention", async () => {

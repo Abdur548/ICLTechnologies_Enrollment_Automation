@@ -2,7 +2,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { DateTime } from "luxon";
 
-export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED" | "REFUNDED";
+/** What the bank says about a card without enough money on it. Safepay puts its own words before it. */
+export const NO_FUNDS =
+  "Your account does not have sufficient funds for this transaction. Please try again when your account has the necessary funds or use a different card.";
+
+export type ChargeStatus = "READY" | "QUEUED" | "COMPLETE" | "RETRY" | "FAILED" | "VOID" | "REFUNDED";
 
 /** `owner` names the account; its keys may be replaced. */
 type Account = { owner: string; publicKey: string };
@@ -14,12 +18,13 @@ type Plan = {
 type Subscription = {
   owner: string; planId: string; status: string; createdAt: Date; trialEnd: Date | null; periodEnd: Date | null; paidCycles: number; voided: boolean;
 };
-type Charge = { sub: string; status: ChargeStatus; at: Date; failures: { message: string }[]; type: "PAYMENT" | "REFUND" };
+type Charge = { sub: string; status: ChargeStatus; at: Date; failures: Date[]; type: "PAYMENT" | "REFUND" };
 
 const PLAN_FIELDS = [
   "name", "product", "amount", "currency", "type", "interval", "interval_count", "number_of_billing_cycles", "trial_period_days", "active", "description",
 ];
 const FINISHED = ["CANCELED", "PAUSED", "ENDED", "INCOMPLETE_EXPIRED"];
+const DAY_MS = 86_400_000;
 
 const answer = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -74,8 +79,8 @@ export class FakeSafepay {
   }
 
   /**
-   * The student approves automatic payments. Safepay charges at once, unless the plan starts with a
-   * trial; null means it hasn't tried yet.
+   * The student approves automatic payments. Safepay charges within a minute, unless the plan starts
+   * with a trial; null means it doesn't list a charge yet.
    */
   approve(planId: string, firstCharge: ChargeStatus | null = "COMPLETE"): string {
     const plan = this.get(this.plans, planId);
@@ -84,19 +89,46 @@ export class FakeSafepay {
     const createdAt = this.now();
     const trialEnd = plan.trial_period_days > 0 ? DateTime.fromJSDate(createdAt).plus({ days: plan.trial_period_days }).toJSDate() : null;
     this.subscriptions.set(id, {
-      owner: plan.owner, planId, status: trialEnd ? "TRAILING" : "INCOMPLETE", createdAt, trialEnd, periodEnd: null, paidCycles: 0, voided: false,
+      owner: plan.owner, planId, status: trialEnd ? "TRIALING" : "INCOMPLETE", createdAt, trialEnd, periodEnd: null, paidCycles: 0, voided: false,
     });
-    if (!trialEnd && firstCharge) this.charge(id, firstCharge);
+    this.startPeriod(id, 1);
+    if (trialEnd) this.planCharge(id, trialEnd);
+    else if (firstCharge) this.charge(id, firstCharge);
     return id;
   }
 
-  /** Safepay charges the card by itself. */
+  /** Safepay charges the card by itself: the charge it has planned, if there is one. */
   charge(sub: string, status: ChargeStatus = "COMPLETE", at: Date = this.now()): string {
     this.get(this.subscriptions, sub);
-    const ref = `txn_${randomUUID()}`;
-    this.charges.set(ref, { sub, status: "READY", at, failures: [], type: "PAYMENT" });
+    const ref = this.planned(sub)[0] ?? this.planCharge(sub, at);
+    this.get(this.charges, ref).at = at;
     this.setCharge(ref, status);
     return ref;
+  }
+
+  /**
+   * The nth period runs until a second before the next charge. It is counted from the first charge's
+   * date, so a charge that came late doesn't move the ones after it. The answer is that next charge.
+   */
+  private startPeriod(sub: string, n: number): Date {
+    const s = this.get(this.subscriptions, sub);
+    const { interval, interval_count } = this.get(this.plans, s.planId);
+    const step = interval === "MONTH" ? { months: n * interval_count } : { minutes: n * interval_count };
+    const next = DateTime.fromJSDate(s.trialEnd ?? s.createdAt, { zone: "UTC" }).plus(step).toJSDate();
+    s.periodEnd = new Date(next.getTime() - 1000);
+    return next;
+  }
+
+  /** Safepay lists the next charge as soon as the one before it went through, with its date. */
+  private planCharge(sub: string, at: Date): string {
+    const ref = `txn_${randomUUID()}`;
+    this.charges.set(ref, { sub, status: "READY", at, failures: [], type: "PAYMENT" });
+    return ref;
+  }
+
+  private planned(sub: string, ...statuses: ChargeStatus[]): string[] {
+    const open = statuses.length > 0 ? statuses : ["READY"];
+    return [...this.charges].filter(([, c]) => c.sub === sub && open.includes(c.status)).map(([ref]) => ref);
   }
 
   /** The owner refunds a charge in Safepay's dashboard. Safepay lists the refund beside the charges. */
@@ -109,13 +141,14 @@ export class FakeSafepay {
     const s = this.get(this.subscriptions, charge.sub);
     const plan = this.get(this.plans, s.planId);
     charge.status = status;
-    if (status === "RETRY" || status === "FAILED") charge.failures.push({ message: "Insufficient funds" });
+    if (status === "RETRY" || status === "FAILED") charge.failures.push(charge.at);
+    if (status === "RETRY") charge.at = new Date(charge.at.getTime() + DAY_MS); // the same charge, tried again a day later
     if (FINISHED.includes(s.status)) return;
     if (status === "COMPLETE") {
       s.paidCycles += 1;
       s.status = s.paidCycles >= plan.number_of_billing_cycles ? "ENDED" : "ACTIVE";
-      const step = plan.interval === "MONTH" ? { months: plan.interval_count } : { minutes: plan.interval_count };
-      s.periodEnd = DateTime.fromJSDate(charge.at, { zone: "UTC" }).plus(step).minus({ seconds: 1 }).toJSDate();
+      const next = this.startPeriod(charge.sub, s.paidCycles);
+      if (s.status === "ACTIVE" && this.planned(charge.sub).length === 0) this.planCharge(charge.sub, next);
     } else if (s.status !== "INCOMPLETE") {
       if (status === "RETRY") s.status = "PAST_DUE";
       if (status === "FAILED") s.status = "UNPAID";
@@ -126,8 +159,9 @@ export class FakeSafepay {
     const s = this.get(this.subscriptions, sub);
     if (patch.status) s.status = patch.status;
     if (patch.nextChargeAt) {
-      if (s.status === "TRAILING") s.trialEnd = patch.nextChargeAt;
+      if (s.status === "TRIALING") s.trialEnd = patch.nextChargeAt;
       else s.periodEnd = patch.nextChargeAt;
+      for (const ref of this.planned(sub)) this.get(this.charges, ref).at = patch.nextChargeAt;
     }
   }
 
@@ -192,8 +226,9 @@ export class FakeSafepay {
     if ((found = called("POST", /^\/client\/subscriptions\/v1\/([^/]+)\/cancel$/))) {
       const s = mine(this.subscriptions, found[1]);
       if (!s) return answer(404, { error: "subscription not found" });
-      if (!["TRAILING", "INCOMPLETE", "ACTIVE"].includes(s.status)) return answer(406, { error: "cannot cancel subscription" });
+      if (!["TRIALING", "INCOMPLETE", "ACTIVE"].includes(s.status)) return answer(406, { error: "cannot cancel subscription" });
       s.status = "CANCELED";
+      this.voidCharges(found[1]);
       return answer(200, { data: { request_id: "" } });
     }
     if ((found = called("PUT", /^\/client\/subscriptions\/v1\/([^/]+)$/))) {
@@ -204,6 +239,7 @@ export class FakeSafepay {
       if (behaviour !== "MARK_VOID" || over) return answer(406, { error: "cannot update subscription" });
       s.status = "PAUSED";
       s.voided = true;
+      this.voidCharges(found[1]);
       return answer(200, { data: { request_id: "" } });
     }
     if (called("GET", /^\/client\/transactions\/v1\/search$/)) {
@@ -213,6 +249,15 @@ export class FakeSafepay {
         .map(([ref]) => this.chargeBody(ref))
         .reverse(); // newest first
       return answer(200, { data: { transactions: pageOf(all, url), count: all.length, direction: "", sort_by: "" } });
+    }
+    if ((found = called("GET", /^\/client\/transactions\/v1\/([^/]+)$/))) {
+      const c = this.charges.get(found[1]);
+      if (!c || this.subscriptions.get(c.sub)?.owner !== owner) return answer(404, { error: "transaction not found" });
+      const failures = c.failures.map((at) => ({
+        token: `failure_${randomUUID()}`, transaction_id: found![1], error: `error performing action 'AUTHORIZATION': ${NO_FUNDS}`, failure_code: "NONE_TRANSACTION_FAILURE_CODE",
+        created_at: at.toISOString(), updated_at: at.toISOString(),
+      }));
+      return answer(200, { data: { transaction: { ...this.chargeBody(found[1]), failures, subscription: this.subscriptionBody(c.sub) } } });
     }
     throw new Error(`The Safepay stand-in doesn't know ${method} ${path}`);
   }
@@ -253,13 +298,19 @@ export class FakeSafepay {
     };
   }
 
+  /** What happens to its open charges once a subscription is cancelled. */
+  voidCharges(sub: string): void {
+    for (const ref of this.planned(sub, "READY", "RETRY")) this.get(this.charges, ref).status = "VOID";
+  }
+
+  /** As it is in a list, which never says why a charge failed. */
   private chargeBody(ref: string) {
     const c = this.get(this.charges, ref);
     const s = this.get(this.subscriptions, c.sub);
     const plan = this.get(this.plans, s.planId);
     return {
       token: ref, charge_at: c.at.toISOString(), charged: c.status === "COMPLETE" ? c.at.toISOString() : null, status: c.status,
-      amount: plan.amount, currency: plan.currency, subscription_id: c.sub, failures: c.failures, merchant_api_key: s.owner, transaction_type: c.type,
+      amount: plan.amount, currency: plan.currency, subscription_id: c.sub, failures: [], merchant_api_key: s.owner, transaction_type: c.type,
     };
   }
 

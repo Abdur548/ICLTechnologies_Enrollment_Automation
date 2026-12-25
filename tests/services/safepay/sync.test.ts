@@ -125,7 +125,7 @@ describe("automatic payments", () => {
     await check();
     await approve();
     expect(await check()).toMatchObject({ pending: false, declined: false });
-    expect(await myAutopays()).toMatchObject([{ status: "active", safepayStatus: "TRAILING", nextChargeOn: "2027-02-10" }]);
+    expect(await myAutopays()).toMatchObject([{ status: "active", safepayStatus: "TRIALING", nextChargeOn: "2027-02-10" }]);
     expect((await plan()).map((l) => l.status)).toEqual(["paid", "due", "due", "due"]);
     expect(await getPaymentView(db, actor, enrollmentId, NOW)).toMatchObject({ step: null, autopayOn: true });
   });

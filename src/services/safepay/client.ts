@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { phaseOf } from "@/domain/autopay";
+import { chargeFailed, phaseOf } from "@/domain/autopay";
 import { safepayHosts, testIntervalMinutes, type SafepayEnv } from "./config";
 
 /**
@@ -79,25 +79,15 @@ const subscription = z
   }));
 const charge = z
   .object({
-    token: z.string(), status: z.string(), amount: whole, currency: z.string(), charged: maybeMoment, charge_at: moment, failures: z.array(z.unknown()).nullish(),
-    transaction_type: z.string().nullish(),
+    token: z.string(), status: z.string(), amount: whole, currency: z.string(), charged: maybeMoment, charge_at: moment, transaction_type: z.string().nullish(),
   })
-  .transform((c): SafepayCharge & { refund: boolean } => ({
-    ref: c.token, status: c.status, amountMinor: c.amount, currency: c.currency, at: c.charged ?? c.charge_at, failure: reasonOf(c.failures),
+  .transform((c): Omit<SafepayCharge, "failure"> & { refund: boolean } => ({
+    ref: c.token, status: c.status, amountMinor: c.amount, currency: c.currency, at: c.charged ?? c.charge_at,
     refund: (c.transaction_type ?? "PAYMENT") !== "PAYMENT",
   }));
-
-/** Safepay doesn't document what a failure holds, so take the first text that says why. */
-function reasonOf(failures: unknown[] | null | undefined): string | null {
-  const last = failures?.at(-1);
-  if (typeof last === "string") return last || null;
-  if (!last || typeof last !== "object") return null;
-  for (const key of ["message", "error_message", "reason", "code"]) {
-    const value = (last as Record<string, unknown>)[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return null;
-}
+const failuresAnswer = z.object({
+  data: z.object({ transaction: z.object({ failures: z.array(z.object({ error: z.string().nullish(), created_at: maybeMoment })).nullish() }) }),
+});
 
 /** Safepay accepts only plain letters, digits and single spaces in a plan's name, and shows it to the student. */
 const planName = (name: string) => name.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^A-Za-z0-9]+/g, " ").trim();
@@ -119,10 +109,13 @@ function parsed(text: string): unknown {
 export function safepayApi(keys: { publicKey: string; secretKey: string }, env: SafepayEnv) {
   const hosts = safepayHosts(env);
 
-  /** Why Safepay refused, in its own words, for our log. Never with a key in it, should Safepay repeat one. */
+  /** Safepay's own words, for our log or a page. Never with a key in them, should Safepay repeat one. */
+  const quoted = (words: string) => words.replaceAll(keys.secretKey, "…").replaceAll(keys.publicKey, "…").trim();
+
+  /** Why Safepay refused. */
   function reasonIn(text: string): string {
     const said = refusal.safeParse(parsed(text)).data;
-    const reason = (said?.error ?? said?.status?.errors.join("; ") ?? "").replaceAll(keys.secretKey, "…").replaceAll(keys.publicKey, "…");
+    const reason = quoted(said?.error ?? said?.status?.errors.join("; ") ?? "");
     return reason && ` (${reason.slice(0, 200)})`;
   }
 
@@ -193,6 +186,22 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
 
   async function getSubscription(id: string): Promise<SafepaySubscription> {
     return (await call(z.object({ data: z.object({ subscription }) }), "GET", subscriptionPath(id))).data.subscription;
+  }
+
+  /**
+   * What Safepay told the card's holder when a charge last failed. Its list of charges leaves that
+   * out, so this asks for the one. Not knowing why mustn't hide that it failed, so then it is null.
+   */
+  async function whyItFailed(ref: string): Promise<string | null> {
+    try {
+      const { failures } = (await call(failuresAnswer, "GET", `/client/transactions/v1/${encodeURIComponent(ref)}`)).data.transaction;
+      const [latest] = (failures ?? []).toSorted((a, b) => (b.created_at?.getTime() ?? 0) - (a.created_at?.getTime() ?? 0));
+      // "error performing action 'AUTHORIZATION': Your account does not have…"
+      return quoted(latest?.error ?? "").replace(/^error performing action '[^']*':\s*/i, "").slice(0, 300) || null;
+    } catch (e) {
+      console.error(`Why ${ref} failed could not be read`, e);
+      return null;
+    }
   }
 
   return {
@@ -266,7 +275,8 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
     /** Every automatic charge of a subscription, oldest first. Safepay lists refunds beside them, and those aren't charges, nor is an entry for nothing. */
     async chargesOf(subscriptionId: string): Promise<SafepayCharge[]> {
       const found = await searchFor("transactions", "subscription_id", subscriptionId, charge);
-      return found.filter((c) => !c.refund && c.amountMinor > 0).map(({ refund: _, ...c }) => c).sort((a, b) => a.at.getTime() - b.at.getTime());
+      const charges = found.filter((c) => !c.refund && c.amountMinor > 0).sort((a, b) => a.at.getTime() - b.at.getTime());
+      return Promise.all(charges.map(async ({ refund: _, ...c }) => ({ ...c, failure: chargeFailed(c) ? await whyItFailed(c.ref) : null })));
     },
 
     /** Safepay's page for one payment. */

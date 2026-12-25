@@ -21,7 +21,8 @@ function Payments({ row, currency, timeZone }: { row: StudentRow; currency: stri
     <>
       {autopay && (
         <div className="payment-line">
-          <span className={`badge ${autopay.tone}`}>{autopay.text}{autopay.reason && `: ${autopay.reason}`}</span>
+          <span className={`badge ${autopay.tone}`}>{autopay.text}</span>
+          {autopay.reason && <span>Safepay&apos;s answer for their card: “{autopay.reason}”</span>}
           {autopay.next && ` Next: ${money(autopay.next.amountMinor)} on ${formatDate(autopay.next.on)}.`}
           {autopay.canStop && (
             <form action={stopAutopayAction.bind(null, enrollmentId)} className="inline"><button className="secondary small">Stop automatic payments</button></form>

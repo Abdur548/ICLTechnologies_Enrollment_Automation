@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { messageFor } from "@/lib/actions";
 import { safepayApi, SafepayError, type SafepayApi } from "@/services/safepay/client";
 import { safepayEnv, safepayHosts, testIntervalMinutes } from "@/services/safepay/config";
-import { FakeSafepay } from "../../helpers/fake-safepay";
+import { FakeSafepay, NO_FUNDS } from "../../helpers/fake-safepay";
 
 const NOW = new Date("2027-01-10T10:00:00Z");
 let fake: FakeSafepay;
@@ -92,9 +92,10 @@ describe("subscriptions", () => {
       { id: sub, planId: mine, status: "ACTIVE", createdAt: NOW, nextChargeAt: new Date("2027-02-10T09:59:59Z") },
     ]);
   });
-  test("in a trial, the next charge is the day the trial ends", async () => {
+  test.each(["TRIALING", "TRAILING"])("in a trial (%s), the next charge is the day the trial ends", async (status) => {
     const sub = fake.approve(await plan({ trialDays: 31 }));
-    expect(await api.getSubscription(sub)).toMatchObject({ status: "TRAILING", nextChargeAt: new Date("2027-02-10T10:00:00Z") });
+    fake.setSubscription(sub, { status }); // the sandbox says TRIALING, its documentation TRAILING
+    expect(await api.getSubscription(sub)).toMatchObject({ status, nextChargeAt: new Date("2027-02-10T10:00:00Z") });
   });
   test("stopping cancels, or pauses with charges voided once Safepay refuses to cancel", async () => {
     const running = fake.approve(await plan());
@@ -118,8 +119,22 @@ describe("subscriptions", () => {
     fake.charge(sub, "RETRY", new Date("2027-02-10T10:00:00Z"));
     expect(await api.chargesOf(sub)).toEqual([
       { ref: expect.stringMatching(/^txn_/), status: "COMPLETE", amountMinor: 10000, currency: "PKR", at: NOW, failure: null },
-      { ref: expect.stringMatching(/^txn_/), status: "RETRY", amountMinor: 10000, currency: "PKR", at: new Date("2027-02-10T10:00:00Z"), failure: "Insufficient funds" },
+      { ref: expect.stringMatching(/^txn_/), status: "RETRY", amountMinor: 10000, currency: "PKR", at: new Date("2027-02-11T10:00:00Z"), failure: NO_FUNDS },
     ]);
+  });
+  test.each([["oldest first", [1, 2]], ["newest first", [2, 1]]])("of several failures, listed %s, the latest one's reason", async (_, days) => {
+    const sub = fake.approve(await plan(), "RETRY");
+    const failures = days.map((day) => ({ error: `error performing action 'SALE': reason ${day} ${keys.publicKey}`, created_at: `2027-01-1${day}T10:00:00Z` }));
+    fake.intercept = async (_, path) => (path.includes("/v1/txn_") ? Response.json({ data: { transaction: { failures } } }) : undefined);
+    expect(await api.chargesOf(sub)).toMatchObject([{ failure: "reason 2 …" }]); // and never with a key in it
+  });
+  test("a charge that failed is reported even when Safepay won't say why", async () => {
+    const sub = fake.approve(await plan(), "RETRY");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    fake.intercept = async (_, path) => (path.includes("/v1/txn_") ? Response.json({ error: "out of order" }, { status: 500 }) : undefined);
+    expect(await api.chargesOf(sub)).toMatchObject([{ status: "RETRY", failure: null }]);
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/^Why txn_\S+ failed could not be read$/), expect.objectContaining({ status: 500 }));
+    log.mockRestore();
   });
 });
 

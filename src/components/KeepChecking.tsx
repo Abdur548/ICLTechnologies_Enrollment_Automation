@@ -23,7 +23,7 @@ export function KeepChecking() {
     <p role="status">
       {gaveUp
         ? "Safepay hasn't confirmed your payment yet. You can close this page: your dashboard updates as soon as it does."
-        : "This usually takes a few seconds. Keep this page open."}
+        : "This can take a minute or two. Keep this page open."}
     </p>
   );
 }

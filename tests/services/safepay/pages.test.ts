@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { disconnectSafepayAction, connectSafepayAction } from "@/app/app/actions";
 import SettingsPage from "@/app/app/settings/page";
+import StudentsPage from "@/app/app/students/page";
 import { payAction } from "@/app/me/actions";
 import StudentHomePage from "@/app/me/page";
 import AfterPaymentPage from "@/app/me/pay/[enrollmentId]/done/page";
@@ -11,6 +12,7 @@ import { safepayAccounts } from "@/db/schema";
 import { recordInstalmentPayment } from "@/services/payments";
 import { startCheckout } from "@/services/safepay/checkout";
 import { checkPayments } from "@/services/safepay/sync";
+import { NO_FUNDS } from "../../helpers/fake-safepay";
 import { safepayEnrollment } from "../../helpers/safepay";
 import { createTestDb } from "../../helpers/test-db";
 
@@ -80,6 +82,36 @@ test("back from Safepay while it can't be asked: they wait, and the log says why
   fake.fault = 503;
   expect(renderToStaticMarkup(await AfterPaymentPage({ params }))).toContain("Confirming your payment…");
   expect(log).toHaveBeenCalledWith(expect.objectContaining({ name: "SafepayError", status: 503 }));
+});
+
+test("a first automatic payment takes Safepay up to a minute, and the student is told so", async () => {
+  const { params } = await withASlowBank();
+  expect(renderToStaticMarkup(await AfterPaymentPage({ params }))).toContain("This can take a minute or two. Keep this page open.");
+});
+
+test("a declined payment that has been closed since still reads as declined, not as being confirmed", async () => {
+  const now = new Date();
+  const { fake, actor, enrollmentId } = await safepayEnrollment(db, now);
+  signedIn.actor = actor;
+  const sub = fake.approve(new URL((await startCheckout(db, actor, enrollmentId, now)).url).searchParams.get("plan_id")!, "RETRY");
+  fake.setSubscription(sub, { status: "CANCELED" });
+  fake.voidCharges(sub);
+  const html = renderToStaticMarkup(await AfterPaymentPage({ params: Promise.resolve({ enrollmentId }) }));
+  expect(html).toContain("Safepay couldn&#x27;t take that payment");
+  expect(html).not.toContain("Confirming your payment");
+});
+
+test("the owner sees that an automatic payment failed, and what Safepay said about the card", async () => {
+  const now = new Date();
+  const { s, fake, actor, enrollmentId } = await safepayEnrollment(db, now);
+  const sub = fake.approve(new URL((await startCheckout(db, actor, enrollmentId, now)).url).searchParams.get("plan_id")!);
+  await checkPayments(db, enrollmentId, now);
+  fake.charge(sub, "RETRY", now);
+  await checkPayments(db, enrollmentId, now);
+  signedIn.actor = s.owner;
+  const html = renderToStaticMarkup(await StudentsPage({ searchParams: Promise.resolve({}) }));
+  expect(html).toContain('<span class="badge bad">Automatic payment failed</span>');
+  expect(html).toContain(`Safepay&#x27;s answer for their card: “${NO_FUNDS}”`);
 });
 
 test("a student whom Safepay turns down for good isn't told to try again, and the log says why", async () => {

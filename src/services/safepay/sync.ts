@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, isNull, lt, ne, or } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { academies, autopays, enrollments, instalments, safepayAccounts, safepayPayments } from "@/db/schema";
-import { minutesBetweenChecks, onItsWay, phaseOf } from "@/domain/autopay";
+import { chargeFailed, minutesBetweenChecks, onItsWay, phaseOf } from "@/domain/autopay";
 import { addMonths } from "@/domain/instalments";
 import { todayIn } from "@/domain/people";
 import type { Actor } from "@/domain/permissions";
@@ -269,8 +269,10 @@ async function recordApprovals(current: Look, autopay: Autopay, approvals: Appro
 const wentThrough = (a: Approval, now: Date) =>
   charged(a).length > 0 || ["failing", "failed", "paused"].includes(phaseOf(a.status)) || (phaseOf(a.status) === "running" && !beingCharged(a, now));
 const charged = (a: Approval) => a.charges.filter((c) => c.status === "COMPLETE");
-const failed = (a: Approval) => a.charges.filter((c) => c.status === "RETRY" || c.status === "FAILED");
+const failed = (a: Approval) => a.charges.filter(chargeFailed);
 const beingCharged = (a: Approval, now: Date) => a.charges.some((c) => onItsWay(c, now));
+/** Declined, or over before anything was charged. Once it is over, Safepay calls a charge that had failed void. */
+const cameToNothing = (a: Approval) => failed(a).length > 0 || phaseOf(a.status) === "over";
 const hasStopped = (a: Approval) => ["over", "paused"].includes(phaseOf(a.status));
 
 /**
@@ -283,7 +285,7 @@ function stillStarting({ now, found }: Look, autopay: Autopay, approvals: Approv
   const taking = starting.find((a) => beingCharged(a, now));
   outcome.pending = true;
   if (taking) outcome.processing = true;
-  else if (approvals.length > 0 && failed(approvals.at(-1)!).length > 0) outcome.declined = true;
+  else if (approvals.length > 0 && cameToNothing(approvals.at(-1)!)) outcome.declined = true;
   outcome.unstarted.push(...starting.filter((a) => !beingCharged(a, now)).map((a) => a.id));
   // Left alone, Safepay would try a declined first charge again the next day, when nobody expects it.
   if (now.getTime() - autopay.openedAt.getTime() > PAGE_CLOSED_MS) found.stop.push(...outcome.unstarted);
