@@ -74,6 +74,8 @@ New or changed message kinds, sent by n8n like the rest [Our call]:
 
 ## 8. What the sandbox showed, and what is still open
 
+Smaller decisions made while building are in [decisions-safepay.md](decisions-safepay.md).
+
 Settled by Safepay's documentation since this was written:
 - Approving automatic payments always needs a Safepay account (Safepay's FAQ).
 - The app gives each approval its own plan and reference, so it can always find the student's subscription.
