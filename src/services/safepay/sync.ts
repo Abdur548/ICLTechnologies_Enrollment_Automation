@@ -325,7 +325,7 @@ async function turnAway(current: Look, autopay: Autopay, other: Approval): Promi
 /** Bring automatic payments, and the dates they will be charged, into line with Safepay. */
 async function follow({ tx, p, now, found, tried }: Look, autopay: Autopay, kept: Approval): Promise<void> {
   const due = await stillDue(tx, autopay);
-  const phase = phaseOf(kept.status);
+  const phase = phaseOf(kept.status, kept.charges);
   const stopping = autopay.status === "stopping";
   const save = (values: Partial<Autopay>) => tx.update(autopays).set({ safepayStatus: kept.status, ...values }).where(eq(autopays.id, autopay.id));
   const lastFailure = failed(kept).at(-1)?.failure ?? null;

@@ -149,7 +149,7 @@ export class FakeSafepay {
       s.status = s.paidCycles >= plan.number_of_billing_cycles ? "ENDED" : "ACTIVE";
       const next = this.startPeriod(charge.sub, s.paidCycles);
       if (s.status === "ACTIVE" && this.planned(charge.sub).length === 0) this.planCharge(charge.sub, next);
-    } else if (s.status !== "INCOMPLETE") {
+    } else if (s.status === "ACTIVE" || s.status === "PAST_DUE") { // the first charge of all leaves INCOMPLETE and TRIALING as they are
       if (status === "RETRY") s.status = "PAST_DUE";
       if (status === "FAILED") s.status = "UNPAID";
     }

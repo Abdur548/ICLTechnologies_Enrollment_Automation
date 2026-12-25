@@ -76,6 +76,22 @@ describe("what a Safepay status means", () => {
   test("a word we don't know counts as running, so nobody pays twice", () => {
     expect(phaseOf("SOMETHING_NEW")).toBe("running");
   });
+  test.each<[string, string[], string]>([
+    ["TRIALING", ["READY"], "running"],
+    ["TRIALING", ["RETRY"], "failing"], // seen in the sandbox
+    ["ACTIVE", ["COMPLETE", "RETRY", "READY"], "failing"],
+    ["TRIALING", ["FAILED"], "failed"],
+    ["ACTIVE", ["COMPLETE", "FAILED"], "failed"],
+    ["PAST_DUE", ["COMPLETE", "FAILED"], "failed"],
+    ["ACTIVE", ["FAILED", "COMPLETE", "VOID"], "running"],
+    ["PAST_DUE", ["COMPLETE"], "failing"],
+    ["UNPAID", ["COMPLETE", "RETRY"], "failed"],
+    ["INCOMPLETE", ["RETRY"], "starting"],
+    ["PAUSED", ["COMPLETE", "RETRY"], "paused"],
+    ["CANCELED", ["COMPLETE", "FAILED"], "over"],
+  ])("Safepay's status can lag behind: %s with charges %j → %s", (status, charges, phase) => {
+    expect(phaseOf(status, charges.map((c) => ({ status: c })))).toBe(phase);
+  });
 });
 
 test("days until the first automatic charge", () => {

@@ -167,6 +167,36 @@ describe("a charge that fails", () => {
     }]);
   });
 
+  test("the first one after a deposit, which Safepay goes on calling a trial: the student hears all the same", async () => {
+    await enrolledWith(DEPOSIT);
+    fake.pay(await openPayment());
+    await check();
+    const sub = fake.approve(await openApproval());
+    await check();
+    const charge = fake.charge(sub, "RETRY", FEB);
+    await check(FEB);
+    expect(fake.subscription(sub).status).toBe("TRIALING");
+    expect(await myAutopays()).toMatchObject([{ status: "failing", lastFailure: NO_FUNDS }]);
+    expect(await messages("autopay_failed")).toMatchObject([{ data: { number: 2, amountMinor: 8333, willRetry: 1, paymentUrl: null } }]);
+    expect(await step(FEB)).toBeNull();
+    fake.setCharge(charge, "COMPLETE");
+    await check(after(FEB, 24));
+    expect(await statuses()).toEqual(["paid", "paid", "due", "due"]);
+    expect(await myAutopays()).toMatchObject([{ status: "active", lastFailure: null, nextChargeOn: "2027-03-10" }]);
+  });
+
+  test.each(["TRIALING", "ACTIVE", "PAST_DUE"])("Safepay has given up on a charge but still says %s: it is stopped for good all the same", async (status) => {
+    await enrolledWith();
+    const sub = await running();
+    fake.charge(sub, "FAILED", FEB);
+    fake.setSubscription(sub, { status });
+    await check(FEB);
+    expect(["CANCELED", "PAUSED"]).toContain(fake.subscription(sub).status);
+    expect(await myAutopays()).toMatchObject([{ status: "ended", endReason: "failed", lastFailure: NO_FUNDS }]);
+    expect(await step(FEB)).toEqual({ kind: "pay", number: 2, amountMinor: 10000 });
+    expect(await messages("autopay_failed")).toMatchObject([{ data: { willRetry: 0, paymentUrl: `https://app.test/me/pay/${enrollmentId}` } }]);
+  });
+
   test("paused in Safepay's dashboard: it could go on any time, so its instalments stay covered", async () => {
     await enrolledWith();
     const sub = await running();

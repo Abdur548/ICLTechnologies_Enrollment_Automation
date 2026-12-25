@@ -64,13 +64,22 @@ const PHASES: Record<string, Phase> = {
   ENDED: "over",
 };
 
-/** A status we don't know counts as running: its instalments stay covered, so nobody pays them twice. */
-export function phaseOf(safepayStatus: string): Phase {
-  return PHASES[safepayStatus] ?? "running";
-}
-
-/** The bank said no. RETRY: Safepay will try the same charge again. */
+/** The bank said no. RETRY: Safepay will try the same charge again. FAILED: it has given up on it. */
 export const chargeFailed = (charge: { status: string }) => charge.status === "RETRY" || charge.status === "FAILED";
+
+/**
+ * Where an approval stands. A status we don't know counts as running: its instalments stay covered,
+ * so nobody pays them twice. Once it is under way, Safepay's status can lag behind: it goes on saying
+ * TRIALING after the first charge was declined. So the last charge it tried has the final word.
+ * `charges` has the oldest first.
+ */
+export function phaseOf(safepayStatus: string, charges: { status: string }[] = []): Phase {
+  const phase = PHASES[safepayStatus] ?? "running";
+  if (phase !== "running" && phase !== "failing") return phase;
+  const lastTried = charges.findLast((c) => c.status === "COMPLETE" || chargeFailed(c));
+  if (lastTried?.status === "FAILED") return "failed";
+  return lastTried?.status === "RETRY" ? "failing" : phase;
+}
 
 /**
  * Is Safepay taking this charge right now? One planned for later isn't on its way yet: after a
