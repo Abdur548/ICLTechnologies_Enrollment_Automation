@@ -89,6 +89,10 @@ export function describeAutopay(plan: { amountMinor: number }[], currency: strin
   return `${first} now, then ${later[0]} charged automatically ${when}, through Safepay.`;
 }
 
+/** What to expect on Safepay's page for automatic payments. */
+export const APPROVAL_PAGE =
+  "Safepay takes your card on its own page. You'll sign in to Safepay or create a free account there, and your bank may ask you to confirm. That page works for 15 minutes. If time runs out, come back here and start again.";
+
 /** What a student is about to approve on Safepay's page: like the agreement, or with the date when it starts later. */
 export function describeApproval(step: { amountMinor: number; count: number; firstDueDate: string }, today: string, currency: string): string {
   const money = formatMoney(step.amountMinor, currency);

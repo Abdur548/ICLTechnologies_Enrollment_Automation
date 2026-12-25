@@ -2,7 +2,7 @@ import Link from "next/link";
 import { enrollAction } from "@/app/me/actions";
 import { StudentHeader } from "@/components/StudentHeader";
 import { getDb } from "@/db/client";
-import { describePlan, formatDate, formatMoney } from "@/domain/format";
+import { APPROVAL_PAGE, describePlan, formatDate, formatMoney } from "@/domain/format";
 import { orNotFound, requireActor } from "@/lib/actor";
 
 import { getCourseForEnrollment } from "@/services/student-view";
@@ -15,7 +15,7 @@ export default async function EnrollPage({ params }: { params: Promise<{ courseI
   const money = (minor: number) => formatMoney(minor, academy.currency);
   const first = money(course.plan[0].amountMinor);
   const next = autopayText
-    ? "Next, Safepay takes your card on its own page. You'll sign in to Safepay or create a free account there, and your bank may ask you to confirm."
+    ? `Next, ${APPROVAL_PAGE}`
     : payOnline
       ? `Next, you'll pay ${first} by card on Safepay's page.`
       : `${academy.name} will tell you how to pay ${first}, then confirm your place once it's paid.`;

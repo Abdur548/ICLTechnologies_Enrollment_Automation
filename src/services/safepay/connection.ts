@@ -143,7 +143,7 @@ export async function assertNoPaymentsRunning(db: Db, academyId: string, now: Da
     throw new ValidationError("autopays_running",
       `Automatic payments are still running for ${students} of this academy's students. Stop them first: they would be charged without notice.`);
   }
-  // Safepay's pages stop working an hour after we send somebody there.
+  // Safepay's pages stop working 15 minutes after we send somebody there. An hour leaves time for their bank's page.
   if ((await unfinishedSince(db, academyId, new Date(now.getTime() - HOUR_MS))).length > 0) throw inProgress();
 }
 

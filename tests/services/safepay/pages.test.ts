@@ -4,11 +4,13 @@ import { disconnectSafepayAction, connectSafepayAction } from "@/app/app/actions
 import SettingsPage from "@/app/app/settings/page";
 import StudentsPage from "@/app/app/students/page";
 import { payAction } from "@/app/me/actions";
+import EnrollPage from "@/app/me/enroll/[courseId]/page";
 import StudentHomePage from "@/app/me/page";
 import AfterPaymentPage from "@/app/me/pay/[enrollmentId]/done/page";
 import PayPage from "@/app/me/pay/[enrollmentId]/page";
 import { setDb, type Db } from "@/db/client";
 import { safepayAccounts } from "@/db/schema";
+import { createCourse } from "@/services/courses";
 import { recordInstalmentPayment } from "@/services/payments";
 import { startCheckout } from "@/services/safepay/checkout";
 import { checkPayments } from "@/services/safepay/sync";
@@ -74,6 +76,19 @@ test("a student who has paid isn't told that classes show \"once you're enrolled
   const html = await dashboard();
   expect(html).not.toContain("Once you&#x27;re enrolled");
   expect(html).toContain("No classes coming up. When your teacher adds one, it shows here with its join link.");
+});
+
+test("before Safepay's page for automatic payments, the student is told how long it works and what to do when it stops", async () => {
+  const now = new Date();
+  const { s, actor, enrollmentId } = await safepayEnrollment(db, now);
+  signedIn.actor = actor;
+  const told = "That page works for 15 minutes. If time runs out, come back here and start again.";
+  const searchParams = Promise.resolve({});
+  expect(renderToStaticMarkup(await PayPage({ params: Promise.resolve({ enrollmentId }), searchParams }))).toContain(told);
+  const { courseId } = await createCourse(db, s.owner, {
+    name: "GCSE Physics", startDate: "2027-01-05", endDate: "2099-04-01", priceMinor: 30000, paymentPlan: { kind: "equal", count: 3 }, teacherIds: [],
+  });
+  expect(renderToStaticMarkup(await EnrollPage({ params: Promise.resolve({ courseId }) }))).toContain(told);
 });
 
 test("back from Safepay while it can't be asked: they wait, and the log says why", async () => {

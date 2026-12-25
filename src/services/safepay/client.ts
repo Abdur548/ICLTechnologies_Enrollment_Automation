@@ -205,7 +205,7 @@ export function safepayApi(keys: { publicKey: string; secretKey: string }, env: 
   }
 
   return {
-    /** Lets a student into Safepay's pages. It lasts about an hour, and so do the pages. */
+    /** Lets a student into Safepay's pages. It lasts 15 minutes, and so do the pages. A new one doesn't end the ones before it. */
     async token(): Promise<string> {
       return (await call(z.object({ data: z.string().min(1) }), "POST", "/client/passport/v1/token", {})).data;
     },

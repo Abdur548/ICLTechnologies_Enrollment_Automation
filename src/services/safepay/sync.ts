@@ -42,7 +42,7 @@ type Look = { tx: Db; p: EnrollmentPayments; now: Date; found: Found; tried: Tri
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 1440 * MINUTE_MS;
-/** Safepay's pages work for about an hour. By now the student isn't trying another card there any more. */
+/** Safepay's pages work for 15 minutes. By now the student isn't trying another card there, or confirming at their bank. */
 const PAGE_CLOSED_MS = 120 * MINUTE_MS;
 
 const PAID = "TRACKER_ENDED";
